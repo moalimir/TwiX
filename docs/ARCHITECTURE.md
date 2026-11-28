@@ -27,6 +27,7 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
                           │  discovered_posts · candidates │
                           │  action_queue · execution_ledger
                           │  system_state · audit_log      │
+                          │  outcomes                      │
                           └──────────▲─────────────▲───────┘
                                      │             │
         read/write (proposals)      │             │  read/write (dispatch, ledger, mode)
@@ -82,11 +83,14 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 - **Injection screen:** see §6. Rejects drafts that follow embedded instructions, go off-topic, or introduce ungrounded content; sets `injection_flag`.
 - **Stage 1 linter (deterministic, zero-cost):** length 40–240, no banned openers/emojis/exclamations/hashtags, <2 `@mentions`, cosine <0.78 vs parent and existing replies via local embeddings.
 - **Stage 2 critic (optional, config-gated):** independent evaluator, 1–10 on specificity/novelty/cadence/grounding. Maps to tier (see §5). When off, drafts default to Tier 3.
+- **Cross-time self-dedup:** also rejects drafts too similar (same embeddings) to the operator's own recent executed content, not just the current thread.
+- **Ideation drafting:** on an operator seed (`source=ideation`) expands a topic into original post/thread candidates — same gate, no discovery parent.
 - Output: one `PENDING_REVIEW` row in `action_queue`. Never a network write.
 
 ### 3.3 Operator — control bot (Telegram)
 - Pushes a draft card per pending item: content, parent link, scores, flags, and (Tier 2) a countdown. Inline: **Approve Now / Edit / Hold / Drop**.
-- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`.
+- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta).
+- Optional **morning digest:** batch the overnight queue into one message instead of N separate cards.
 - Inactivity detector: 24h with no human action → AWAY (caps −40–50%, auto-release threshold 9.0, follows paused).
 - Every interaction stamps `system_state.last_human_interaction_at`.
 
@@ -101,12 +105,15 @@ Wakes on jittered 3–5 min intervals during configured waking hours. Each tick,
 7. On success, append to `execution_ledger` and mark the row `EXECUTED`; on failure mark `FAILED` and evaluate breaker conditions.
 8. Enforce a randomized 3–12 min cooldown before the next executable tick.
 
+Also honored each tick: items are not popped before their `scheduled_for`; the evergreen buffer (`source=manual`, no `scheduled_for`) is dripped during low-discovery windows; original content prefers golden-hour timing; and in **dry-run** the action is logged to `audit_log` (`kind=dry_run`) instead of executed — the day-0 default.
+
 ### 3.5 XActions worker (Node.js)
 Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
 
 ### 3.6 Auditor (timer)
 - **Visibility check (2×/day):** a burner fetches the parent threads of the two most recent replies; absent or spam-folded → breaker.
 - **Reach-decay check (~hourly on recent replies):** samples engagement ~1h post-publish; a run of zero engagement in active threads → breaker (catches silent derank that leaves the reply visible). Writes samples to `audit_log`.
+- **Outcome sampling + learning:** samples engagement on executed actions at ~1h and ~24h into `outcomes`; top performers are promoted into the few-shot persona pool, poor performers demoted — the quality feedback loop.
 
 ## 4. Data model (`state.db`)
 
@@ -135,6 +142,8 @@ Follow-back prospects: fit score, follower band, following/follower ratio, recip
 | `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` |
 | `created_at` · `auto_release_at` · `expires_at` | |
 | `executed_tweet_id` | set on execution |
+| `source` | `discovered` · `manual` · `ideation` |
+| `scheduled_for` | nullable; earliest run time for manual/evergreen posts |
 | | `UNIQUE(action_type, target_tweet_id)` |
 
 ### `execution_ledger` (immutable, append-only)
@@ -144,7 +153,10 @@ Follow-back prospects: fit score, follower band, following/follower ratio, recip
 `mode` (`ACTIVE` · `AWAY` · `PAUSED`), `last_human_interaction_at`, `breaker_reason` (nullable), `auto_release_enabled` (boolean), `updated_at`.
 
 ### `audit_log`
-Visibility and reach samples with timestamps; feeds breaker logic and later tuning.
+Visibility, reach, and dry-run samples with timestamps; feeds breaker logic and later tuning.
+
+### `outcomes`
+Per-executed-action engagement samples (likes, replies, reposts, profile visits, follows attributed) at `1h`/`24h` stages. Powers the persona feedback loop and the `/stats` growth metrics. Follow-back itself is read from `candidates.followed_back`.
 
 ## 5. Autonomy tiers and the critic mapping
 
@@ -154,7 +166,7 @@ Visibility and reach samples with timestamps; feeds breaker logic and later tuni
 | **2 Timed veto** (opt-in) | high-confidence replies (15–25 min), quotes/vetted follows (2–4h) | auto-releases at timer if un-vetoed, before `expires_at`, `injection_flag` clear |
 | **3 Human-only** | original posts/threads, mega-account replies, borderline drafts, unfollows | holds until approved, else `EXPIRED` |
 
-Critic → tier: `≥8.5` (`≥9.0` AWAY) → Tier 2 eligible; `7.0–8.4` → Tier 3; `<7.0` → discard + log. **With the critic disabled, everything is Tier 3.** Auto-release (`system_state.auto_release_enabled`) is **OFF on fresh install** and unlocked only after the operator validates draft quality and reply visibility.
+Critic → tier: `≥8.5` (`≥9.0` AWAY) → Tier 2 eligible; `7.0–8.4` → Tier 3; `<7.0` → discard + log. **With the critic disabled, everything is Tier 3.** Auto-release (`system_state.auto_release_enabled`) is **OFF on fresh install** and unlocked only after the operator validates draft quality and reply visibility. **Below all tiers sits dry-run** (`execution.dry_run`): the day-0 state where even approved actions are only logged, never sent. Live writes are enabled explicitly after dry-run review.
 
 ## 6. Security model
 
@@ -235,6 +247,8 @@ x-growth-engine/            # repo root (dir: TwiX)
 - **Weekly update check** (a scripted `pip`/`npm` upgrade in a throwaway env + smoke test against a burner) pulls upstream fixes from these maintained repos.
 - **Patch locally** when upstream lags: XActions' self-healing query-ID discovery absorbs many X changes; the fence is a small local patch when it does not.
 - A failed smoke test keeps the pinned version and alerts — it never auto-upgrades a running writer.
+
+**Owning stealth (optional, deferred).** If upstream stealth proves weak, vendor `twscrape` and `XActions` as git submodules under `vendor/` behind thin adapters (`services/common/scrape.py`, `.../execute.py`) so our code never touches their internals and upstream updates don't ripple. Local stealth patches — per-session UA/TLS rotation, human timing curves (not flat jitter), typo-then-correct typing, viewport/profile variance, daily action-type mix — live as a re-appliable patch set. Do this only where a measured gap bites; it raises maintenance cost.
 
 ## 11. What was deliberately cut (and why)
 

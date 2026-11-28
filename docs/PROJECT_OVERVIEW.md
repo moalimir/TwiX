@@ -21,7 +21,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 ## 3. Design philosophy
 
 - **Quality over velocity.** Every interaction is filtered for freshness, novelty against the existing thread, and technical substance. Replies and quote-tweets are prioritized over plain reposts.
-- **Human-on-the-Loop, not hands-off.** The operator steers, edits, or vetoes from a phone-friendly surface. The default posture is *review before send*. Unattended auto-release is an opt-in capability, gated behind calibration and safety checks — never the day-one default.
+- **Human-on-the-Loop, not hands-off.** The operator steers, edits, or vetoes from a phone-friendly surface. The default posture is *review before send*. Unattended auto-release is an opt-in capability, gated behind calibration and safety checks — never the day-one default. The day-0 state is dry-run: writes are simulated and logged, not sent.
 - **Strict identity and privilege isolation.** Read/discovery traffic runs only through cookie-authenticated burner accounts. Write traffic runs only through the operator's primary account via a local browser session. The LLM layer holds zero X credentials and no write tools.
 - **Treat the platform as hostile input.** Every piece of scraped content (tweets, bios, replies) is untrusted. It can carry prompt-injection payloads aimed at the drafting LLM. The pipeline fences and screens it accordingly.
 - **Fail-closed.** Any transport anomaly, challenge screen, visibility failure, reach decay, or quality-gate degradation halts all outbound writes until a human clears it.
@@ -34,9 +34,11 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 - Thread-context capture (author bio + top existing replies) so drafts never repeat points already made.
 - Follow-back candidate harvesting and fit scoring.
 - Multi-stage quality gating: deterministic linter, optional LLM critic, prompt-injection screen.
-- A Telegram control surface for approve / edit / hold / drop and mode switches.
+- A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats.
 - Deterministic, jittered, capped execution of approved actions via local browser automation.
 - Visibility + reach auditing and automatic circuit breakers.
+- Original content: operator-submitted and scheduled posts via the bot, plus seeded ideation drafting.
+- Outcome tracking with a feedback loop that tunes drafting from what actually performs, surfaced as growth stats.
 
 ### Out of scope
 - High-volume posting, mass following/unfollowing, or follow-churn tactics.

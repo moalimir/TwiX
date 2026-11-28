@@ -45,10 +45,20 @@ veto_windows:
   reply_expires_minutes: 55    # expires_at = parent_age + this cap
 
 execution:
+  dry_run: true                    # day-0: log intended writes to audit_log, send nothing
   scheduler_tick_minutes: [3, 5]   # jittered
+  golden_hour: true                # prefer posting originals when your audience is active
   xactions:
     bulk_enabled: false
     dm_enabled: false
+
+content:                           # Telegram-submitted / scheduled originals
+  evergreen_buffer_min: 5          # keep >= N pre-approved originals queued for dead windows
+  warmup_require_response: true    # triggered warm-up: wait for target's like/reply before follow
+
+learning:
+  outcome_samples_minutes: [60, 1440]  # sample executed actions at ~1h and ~24h into outcomes
+  persona_refresh_days: 7              # refresh few-shot pool from top performers
 
 audit:
   visibility_per_day: 2

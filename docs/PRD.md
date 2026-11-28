@@ -22,6 +22,7 @@ Growing a credible X account in any chosen domain rewards early, substantive eng
 - **G5 — HOTL resilience.** Keep the operator able to steer/edit/veto when available; run conservatively and safely when away.
 - **G6 — Account protection.** Enforce isolation, pacing, caps, and fail-closed breakers to protect account standing and reply visibility.
 - **G7 — Minimal, educational, maintainable.** Few moving parts, readable code, one datastore; a system one person can fully understand and keep running.
+- **G8 — Measurable growth.** Track the real objective, not vanity metrics: 14-day follow-back rate, reply→engagement rate, and net follower delta — surfaced via `/stats` and fed back into drafting.
 
 ## 3. Non-goals
 
@@ -51,31 +52,42 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-I4 — Stage 1 deterministic linter.** Reject drafts that violate length bounds (40–240 chars for replies), contain banned bot openers, emojis, exclamation marks, hashtags, ≥2 `@mentions`, or exceed a 0.78 cosine similarity against the parent post or existing replies (local embeddings).
 - **FR-I5 — Stage 2 independent critic (optional, config-gated).** Separate evaluator grades technical specificity, novelty, human cadence, and factual grounding 1–10. Mapping: ≥8.5 (≥9.0 in AWAY) → Tier 2 eligible; 7.0–8.4 → Tier 3; <7.0 → discard + log. When disabled, all drafts default to Tier 3 (human-only).
 - **FR-I6** The intelligence layer holds no X credentials and no write tools. It only writes proposal rows into `state.db`.
+- **FR-I7 — Cross-time self-dedup.** Also reject drafts above the cosine threshold against the operator's own recent executed posts/replies (from `execution_ledger` content), preventing repeated takes across different threads.
+- **FR-I8 — Ideation drafting.** On an operator seed (topic/angle sent via the bot, `source=ideation`), the drafter expands it into original post/thread candidates for review — same quality gate, no discovery parent.
 
 ### 5.3 Control plane (FR-C)
 - **FR-C1** Push a formatted draft card per `PENDING_REVIEW` item with inline controls: **Approve Now**, **Edit**, **Hold**, **Drop**. Tier 2 cards show a countdown to auto-release.
 - **FR-C2** Support commands: `/mode away`, `/mode active`, `/pause`, `/resume`, `/status` (remaining 24h caps, queue depth, last audit result, active breaker).
 - **FR-C3 — Inactivity detector.** If no human command or tap for 24h, switch to AWAY: cut caps ~40–50%, raise auto-release threshold to 9.0, pause follows.
 - **FR-C4** Every operator action updates `system_state.last_human_interaction_at`.
+- **FR-C5 — Content input.** The operator submits original content via the bot: `/post <text>` queues a Tier 3 original (`source=manual`); `/schedule <when> <text>` sets `scheduled_for`; `/draft <topic>` triggers ideation drafting (FR-I8); `/queue` lists pending items.
+- **FR-C6 — Evergreen buffer.** Pre-approved originals (`source=manual`, no `scheduled_for`) are held in the queue and dripped by the scheduler during low-discovery windows to keep cadence natural.
+- **FR-C7 — Stats.** `/stats` reports 14-day follow-back %, reply→engagement rate, net follower delta, and actions spent (serves G8).
+- **FR-C8 — Morning digest.** Optionally batch the overnight queue into one digest message to swipe through, instead of N separate cards.
+- **FR-C9 — Kill-switch.** `/killswitch` sets `system_state=PAUSED` immediately, a hard stop independent of the automatic breakers.
 
 ### 5.4 Autonomy tiers (FR-A)
 - **FR-A1** **Tier 1 — Full auto:** discovery scrapes, scoring, warm-up likes, research bookmarks. Runs within caps + jitter, no card.
 - **FR-A2** **Tier 2 — Timed veto (opt-in):** high-confidence replies (15–25 min window) and quotes/vetted follows (2–4h window) auto-release when the timer expires if not vetoed and still before `expires_at`. Disabled by default; enabled only after calibration.
 - **FR-A3** **Tier 3 — Strict human-only:** original posts/threads, mega-account replies, borderline drafts, periodic unfollows. Holds until approved; transitions to `EXPIRED` if untouched.
-- **FR-A4 — Default posture.** On a fresh deployment, auto-release is OFF. Everything is Tier 3 (batch review). Tier 2 is unlocked by explicit config after the operator has validated draft quality and reply visibility.
+- **FR-A4 — Default posture.** On a fresh deployment the system runs in **dry-run** (FR-E8): writes are simulated and logged, never executed. Beyond dry-run, auto-release is OFF and everything is Tier 3 (batch review). Live writes, then Tier 2 timed veto, are unlocked by explicit config only after the operator validates draft quality and reply visibility.
 
 ### 5.5 Execution (FR-E)
 - **FR-E1** A deterministic scheduler is the sole component authorized to invoke the browser worker.
-- **FR-E2** On each jittered tick the scheduler: checks `system_state` (exit if PAUSED); expires overdue `PENDING_REVIEW` items; promotes eligible Tier 2 items past `auto_release_at`; verifies rolling 24h caps from `execution_ledger`; pops **at most one** ready action; executes it; enforces a randomized 3–12 min cooldown.
+- **FR-E2** On each jittered tick the scheduler: checks `system_state` (exit if PAUSED); expires overdue `PENDING_REVIEW` items; promotes eligible Tier 2 items past `auto_release_at`; skips items whose `scheduled_for` is in the future; verifies rolling 24h caps from `execution_ledger`; pops **at most one** ready action; executes it live, or in dry-run logs the intended action to `audit_log` without a browser write; enforces a randomized 3–12 min cooldown.
 - **FR-E3** Execution runs through the operator's primary account's persistent browser profile on the residential IP. Bulk-automation and DM modules disabled.
 - **FR-E4** Every executed write appends an immutable row to `execution_ledger` with the resulting tweet ID.
 - **FR-E5** Caps are enforced from the ledger (source of truth), never from an in-process counter.
+- **FR-E6 — Triggered warm-up.** Do not queue a follow on a fixed timer. Require a prior warm-up interaction (reply or like) AND a positive response from the target (they liked or replied); only then queue the follow.
+- **FR-E7 — Golden-hour scheduling.** Prefer posting original content when the operator's own audience is most active (derived from historical engagement timing), within waking hours.
+- **FR-E8 — Dry-run.** A config flag runs execution in dry-run: intended actions are logged to `audit_log` (`kind=dry_run`), never sent and never written to `execution_ledger`. This is the day-0 default.
 
 ### 5.6 Observability and breakers (FR-O)
 - **FR-O1 — Visibility audit.** Twice daily, a burner fetches the parent threads of the two most recent replies. If a reply is absent or spam-folded, trip the breaker.
 - **FR-O2 — Reach-decay audit (required).** Sample engagement on recent replies ~1h after posting. A run of zero engagement in active threads flags a possible silent derank and trips the breaker. (Addresses enforcement that hides reach without hiding the reply.)
 - **FR-O3 — Breakers.** Flip `system_state` to PAUSED and alert on any of: Cloudflare challenge / HTTP 403–429 spike / expired cookie in the worker; failed visibility audit; failed reach audit; critic rejection rate >60% over 24h or repeated near-duplicate drafts; injection-flag spike; budget-ledger anomaly attempting to exceed hard ceilings.
 - **FR-O4** Breakers are fail-closed: once tripped, no writes occur until a human issues `/resume`.
+- **FR-O5 — Outcome sampling + learning.** The auditor samples engagement on executed actions at ~1h and ~24h into `outcomes`. Top performers are promoted into the few-shot persona pool and poor performers demoted, closing the quality loop (serves G3 and G8).
 
 ## 6. Operational budgets
 
@@ -112,8 +124,8 @@ All caps are **hard ceilings** enforced against `execution_ledger`. Exceeding th
 
 1. **Phase 1 — Foundation + read pipeline (Week 1).** Init `state.db` (WAL); configure 1–2 burners in twscrape via cookies; build List poller + top-5 reply enricher; validate ingestion, zero writes.
 2. **Phase 2 — Intelligence + quality gate (Week 2).** Candidate scorer; write personal few-shot style file; Stage 1 linter + local embeddings; injection screen; calibrate the critic offline against 50–100 real posts.
-3. **Phase 3 — Control plane + dry run (Week 3).** Telegram bot; wire XActions to the primary browser in dry-run/manual-approval; test full transitions with auto-release OFF.
-4. **Phase 4 — Breakers + gradual autonomy (Week 4).** Visibility + reach auditor and breakers live. Run Tier 3-only at 4–6 actions/day for 7–14 days; verify clean visibility; then unlock Tier 2 timed veto and AWAY throttling at steady-state volume.
+3. **Phase 3 — Control plane + dry run (Week 3).** Telegram bot (approval cards + `/post`, `/schedule`, `/draft`, `/queue`, `/stats`, `/killswitch`); content-input + ideation lane; wire XActions to the primary browser in dry-run/manual-approval; test full transitions with auto-release OFF.
+4. **Phase 4 — Breakers, outcomes, gradual autonomy (Week 4).** Visibility + reach auditor and breakers live; outcome sampling + persona feedback loop (FR-O5) on. Leave dry-run, then run Tier 3-only live at a low fixed rate for 7–14 days; verify clean visibility; then unlock Tier 2 timed veto and AWAY throttling.
 
 ## 10. Open questions
 
