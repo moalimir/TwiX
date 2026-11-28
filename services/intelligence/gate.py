@@ -12,6 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from services.auditor import learn
 from services.intelligence import critic as critic_mod
 from services.intelligence import drafter as drafter_mod
 from services.intelligence.scorer import score_post
@@ -122,6 +123,12 @@ def enqueue(con: sqlite3.Connection, row: dict, draft: str, action_type: str, ti
     return cur.rowcount > 0
 
 
+def _log_gate(con: sqlite3.Connection, post: dict, outcome: str) -> None:
+    """Record a gate decision ('enqueued'|'rejected'|'no_draft') for the reject-rate breaker."""
+    con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)",
+                (post["tweet_id"], outcome))
+
+
 def _unqueued_posts(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
         """SELECT * FROM discovered_posts d
@@ -143,15 +150,23 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
     for post in _unqueued_posts(con):
         if score_post(post, cfg, now) < min_score:
             continue
-        chosen = next((c for c in draft_fn(post, cfg) if not lint(c, post, "reply", cfg, recent)), None)
+        cands = draft_fn(post, cfg)
+        if not cands:
+            _log_gate(con, post, "no_draft")
+            continue
+        chosen = next((c for c in cands if not lint(c, post, "reply", cfg, recent)), None)
         if chosen is None:
+            _log_gate(con, post, "rejected")        # all candidates failed Stage 1
             continue
         cscore, inj_llm = critic_fn(chosen, post, cfg)
         tier = tier_for(cscore, cfg, away)
         if tier is None:
+            _log_gate(con, post, "rejected")        # critic discard
             continue
         inj = bool(inj_llm) or injection_flags(chosen, post)
-        if enqueue(con, post, chosen, "reply", tier, cscore, [], inj, now, cfg):
+        strategy = learn.pick_strategy(con, cfg)
+        if enqueue(con, post, chosen, "reply", tier, cscore, [], inj, now, cfg, strategy):
+            _log_gate(con, post, "enqueued")
             recent.append(chosen)
             enq += 1
     con.commit()

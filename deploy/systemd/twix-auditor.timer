@@ -2,8 +2,8 @@
 Description=Run TwiX auditor on a schedule
 
 [Timer]
-# Visibility audit ~2x/day. Add a tighter secondary timer for reach sampling.
-OnCalendar=*-*-* 09,21:00:00
+# Hourly: picks up 1h/24h outcome samples and reach checks; visibility runs each pass.
+OnCalendar=hourly
 Persistent=true
 
 [Install]

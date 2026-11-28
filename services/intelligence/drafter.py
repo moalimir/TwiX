@@ -30,9 +30,13 @@ def thread_text(row: dict) -> str:
 
 def build_prompt(row: dict) -> str:
     tmpl = _load("drafter.md")
+    persona = _load("persona_examples.md")
+    learned = PROMPTS / "persona_learned.md"          # auto-generated from top performers
+    if learned.exists():
+        persona += "\n\n" + learned.read_text()
     return (tmpl
             .replace("{parent_and_replies}", thread_text(row))
-            .replace("{persona_examples}", _load("persona_examples.md")))
+            .replace("{persona_examples}", persona))
 
 
 def parse_candidates(text: str | None, max_candidates: int = 3) -> list[str]:

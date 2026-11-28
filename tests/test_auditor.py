@@ -1,0 +1,110 @@
+"""Assert-based tests for the auditor + learning — no twscrape, no network.
+
+Run standalone:  python tests/test_auditor.py   (also works under pytest)
+"""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import init_db
+from services.auditor import audit, learn
+
+CFG = {
+    "budgets": {"active": {"writes_per_day": 12}},
+    "breakers": {"critic_reject_rate_max": 0.60, "injection_spike_max": 3},
+    "audit": {"reach_zero_run": 3},
+    "learning": {"persona_top_n": 5},
+    "growth": {"strategies": ["a", "b"], "bandit_enabled": True, "bandit_explore_rate": 0.2},
+}
+NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _con(tmp: Path) -> sqlite3.Connection:
+    db = tmp / "state.db"
+    init_db.init(db)
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _led(con, tid, atype, mins_ago):
+    ts = (NOW - timedelta(minutes=mins_ago)).strftime(audit.LEDGER_FMT)
+    con.execute("INSERT INTO execution_ledger (action_type, executed_tweet_id, executed_at) VALUES (?,?,?)",
+                (atype, tid, ts))
+    con.commit()
+
+
+def test_pure_helpers() -> None:
+    assert audit.visibility_ok("5", ["1", "5", "9"]) is True
+    assert audit.visibility_ok("5", ["1", "2"]) is False
+    assert audit.reach_decayed([1, 0, 0, 0], 3) is True
+    assert audit.reach_decayed([1, 1, 0], 3) is False
+    assert audit.reach_decayed([0, 0], 3) is False          # not enough samples
+
+
+def test_due_and_record(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    _led(con, "t1", "reply", 70)
+    due = audit.due_for_sampling(con, NOW)
+    assert ("t1", "reply", "1h") in due and ("t1", "reply", "24h") not in due
+    audit.record_outcome(con, "t1", "reply", {"likes": 3, "replies": 1, "reposts": 0}, "1h")
+    con.commit()
+    assert audit.due_for_sampling(con, NOW) == []            # 1h taken, 24h not yet due
+
+
+def test_breakers(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    for _ in range(3):
+        con.execute("INSERT INTO audit_log (kind, result) VALUES ('gate','rejected')")
+    con.execute("INSERT INTO audit_log (kind, result) VALUES ('gate','enqueued')")
+    con.commit()
+    assert audit.critic_reject_rate(con, NOW) == 0.75
+    for _ in range(4):
+        con.execute("INSERT INTO action_queue (action_type, autonomy_tier, injection_flag) VALUES ('reply',3,1)")
+    con.commit()
+    assert audit.injection_count(con, NOW) == 4
+    for _ in range(13):
+        _led(con, None, "reply", 60)
+    assert audit.ledger_anomaly(con, NOW, CFG) is True
+    assert audit.evaluate_breakers(con, CFG, NOW) in ("critic_reject_rate", "injection_spike", "ledger_anomaly")
+
+
+def test_evaluate_clean(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    assert audit.evaluate_breakers(con, CFG, NOW) is None
+
+
+def test_learn(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    con.execute("INSERT INTO action_queue (action_type, autonomy_tier, content, strategy, executed_tweet_id, status) "
+                "VALUES ('reply',3,'winning take','a','t1','EXECUTED')")
+    con.execute("INSERT INTO action_queue (action_type, autonomy_tier, content, strategy, executed_tweet_id, status) "
+                "VALUES ('reply',3,'weak take','b','t2','EXECUTED')")
+    con.execute("INSERT INTO outcomes (executed_tweet_id, action_type, likes, replies, reposts, sample_stage) "
+                "VALUES ('t1','reply',10,2,1,'24h')")
+    con.execute("INSERT INTO outcomes (executed_tweet_id, action_type, likes, replies, reposts, sample_stage) "
+                "VALUES ('t2','reply',0,0,0,'24h')")
+    con.commit()
+    assert learn.top_performers(con)[0] == "winning take"
+    scores = learn.strategy_scores(con)
+    assert scores["a"] > scores["b"]
+    w = learn.allocate({"a": 5, "b": 1}, ["a", "b"], 0.2)
+    assert w["a"] == 0.9 and w["b"] == 0.1                   # best gets 1-explore + share
+    n = learn.refresh_persona(con, CFG, path=tmp_path / "persona_learned.md")
+    assert n == 2 and (tmp_path / "persona_learned.md").read_text().count(">") == 2
+
+
+if __name__ == "__main__":
+    import tempfile
+    test_pure_helpers()
+    for fn in (test_due_and_record, test_breakers, test_evaluate_clean, test_learn):
+        with tempfile.TemporaryDirectory() as d:
+            fn(Path(d))
+    print("all auditor tests passed")

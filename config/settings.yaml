@@ -74,6 +74,7 @@ content:                           # Telegram-submitted / scheduled originals
 learning:
   outcome_samples_minutes: [60, 1440]  # sample executed actions at ~1h and ~24h into outcomes
   persona_refresh_days: 7              # refresh few-shot pool from top performers
+  persona_top_n: 10                    # how many top performers seed the learned persona
 
 growth:                        # dynamic, algorithm-aligned growth engine
   reply_post_ratio: [70, 30]   # baseline reply:post mix; adapts from outcomes
@@ -90,6 +91,8 @@ growth:                        # dynamic, algorithm-aligned growth engine
 audit:
   visibility_per_day: 2
   reach_sample_minutes: 60     # engagement sample age after posting
+  reach_zero_run: 3            # N consecutive zero-engagement replies trips the reach breaker
 
 breakers:
   critic_reject_rate_max: 0.60 # over 24h
+  injection_spike_max: 3       # >= N injection-flagged drafts in 24h trips the breaker
