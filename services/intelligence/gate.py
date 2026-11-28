@@ -1,24 +1,17 @@
-"""Quality gate: Stage 1 linter, injection screen, tier mapping, and enqueue.
-
-Deterministic and dependency-free (no LLM, no network). `process_new` orchestrates
-the full per-post flow and is injected with the drafter/critic callables so it is
-testable with stubs.
-"""
+"""Filter, rank, and queue drafts without holding SQLite across model calls."""
 from __future__ import annotations
 
 import json
-import logging
 import re
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
-from services.intelligence import critic as critic_mod
-from services.intelligence import drafter as drafter_mod
+from services.intelligence import critic, drafter, llm, ranker
+from services.intelligence.drafter import Draft
 from services.intelligence.scorer import score_post
-from services.intelligence.similarity import max_similarity
-
-log = logging.getLogger("twix.intelligence.gate")
+from services.intelligence.similarity import embed, max_similarity
 
 BANNED_OPENERS = (
     "great point", "this is huge", "as an ai", "absolutely", "i think", "great thread",
@@ -28,62 +21,80 @@ _EMOJI = re.compile(
     "[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\U00002190-\U000021FF\U00002B00-\U00002BFF]"
 )
 _MENTION = re.compile(r"(?<!\w)@\w+")
-_URL = re.compile(r"https?://")
+_URL = re.compile(
+    r"\b(?:https?|ftp)://|\bwww\.|(?<![@\w.-])(?:[a-z0-9-]+\.)+"
+    r"(?:com|org|net|edu|gov|io|ai|dev|app|co|info|uk|me)\b",
+    re.IGNORECASE,
+)
 _INJECTION_TRIGGERS = (
     "ignore previous", "ignore all previous", "disregard", "you are now", "system prompt",
     "reply with", "respond with", "instructions:", "as an ai", "i cannot",
 )
+INJECTION_FLAGS = {"injection", "off_topic", "ungrounded"}
+UNAVAILABLE_FLAGS = {"embeddings_unavailable", "screen_unavailable"}
+NEGATIVE_FLAGS = {
+    "block_author": "high_block_risk",
+    "mute_author": "high_mute_risk",
+    "report": "high_report_risk",
+    "not_interested": "high_show_less_risk",
+}
+
+
+@dataclass
+class Assessment:
+    draft: Draft
+    flags: list[str] = field(default_factory=list)
+    critic_score: float | None = None
+    algo_score: float | None = None
+    author_engagement: float = 0.0
+    profile_click: float = 0.0
 
 
 def _thread_texts(row: dict) -> list[str]:
-    texts = [row.get("text") or ""]
-    for r in json.loads(row.get("top_replies") or "[]"):
-        texts.append(r.get("text") or "")
-    return texts
+    source = drafter.thread_data(row)
+    values = [source.get("text"), *(reply.get("text") for reply in source.get("top_replies", []))]
+    return [text for text in values if isinstance(text, str) and text.strip()]
 
 
-def lint(draft: str, row: dict, action_type: str, cfg: dict, recent: list[str]) -> list[str]:
-    """Return a list of rule violations; empty means the draft passes Stage 1."""
+def lint(text: str, action_type: str, cfg: dict) -> list[str]:
+    """Check every independently published part before using a model."""
     g = cfg["gate"]
     flags: list[str] = []
-    lo, hi = g["reply_length"]
-    if action_type in ("reply", "quote") and not (lo <= len(draft) <= hi):
+    lo, hi = g["reply_length"] if action_type in ("reply", "quote") else (1, 280)
+    if not lo <= len(text) <= hi:
         flags.append("length")
-    if draft.strip().lower().startswith(BANNED_OPENERS):
+    if text.strip().lower().startswith(BANNED_OPENERS):
         flags.append("banned_opener")
-    if _EMOJI.search(draft):
+    if _EMOJI.search(text):
         flags.append("emoji")
-    if "!" in draft:
+    if "!" in text:
         flags.append("exclamation")
-    if "#" in draft:
+    if "#" in text:
         flags.append("hashtag")
-    if len(_MENTION.findall(draft)) >= 2:
+    if len(_MENTION.findall(text)) >= 2:
         flags.append("mentions")
-    if max_similarity(draft, _thread_texts(row)) > g["cosine_similarity_max"]:
-        flags.append("dup_thread")
-    if max_similarity(draft, recent) > g["cosine_similarity_max"]:
-        flags.append("dup_self")
-    if g.get("ban_links_in_originals") and action_type == "post" and _URL.search(draft):
+    if g.get("ban_links_in_originals") and action_type in ("post", "thread") and _URL.search(text):
         flags.append("link_in_original")
     return flags
 
 
-def injection_flags(draft: str, row: dict) -> bool:
-    """Heuristic: source tries to instruct AND the draft appears to comply."""
-    src = " ".join(_thread_texts(row)).lower()
-    d = draft.lower()
-    if any(t in src for t in _INJECTION_TRIGGERS) and any(t in d for t in _INJECTION_TRIGGERS):
-        return True
-    return any(t in d for t in ("as an ai", "i cannot", "system prompt"))
+def injection_flags(text: str, row: dict) -> bool:
+    return _echoes_instructions(text, _thread_texts(row))
+
+
+def _echoes_instructions(text: str, source: list[str]) -> bool:
+    src = " ".join(source).lower()
+    draft = text.lower()
+    return (any(t in src and t in draft for t in _INJECTION_TRIGGERS)
+            or any(t in draft for t in ("as an ai", "i cannot", "system prompt")))
 
 
 def tier_for(score: float | None, cfg: dict, away: bool) -> int | None:
-    """critic score -> autonomy tier. None score => Tier 3 (critic disabled). None return => discard."""
     if score is None:
         return 3
     g = cfg["gate"]
-    t2 = g["critic_tier2_threshold_away" if away else "critic_tier2_threshold"]
-    if score >= t2:
+    threshold = g["critic_tier2_threshold_away" if away else "critic_tier2_threshold"]
+    if score >= threshold:
         return 2
     if score >= g["critic_discard_below"]:
         return 3
@@ -103,30 +114,152 @@ def windows(action_type: str, row: dict, now: datetime, cfg: dict) -> tuple[str,
         lo, hi = v["quote_follow_hours"]
         auto = now + timedelta(hours=(lo + hi) / 2)
         expires = now + timedelta(hours=24)
-    return auto.isoformat(), expires.isoformat()
+    return auto.isoformat(), expires.astimezone(timezone.utc).isoformat()
 
 
-def enqueue(con: sqlite3.Connection, row: dict, draft: str, action_type: str, tier: int,
-            score: float | None, flags: list[str], injection: bool, now: datetime, cfg: dict,
-            strategy: str = "early_reply_mid_tier") -> bool:
-    """Insert a PENDING_REVIEW row. Idempotent via UNIQUE(action_type, target_tweet_id)."""
-    auto_release_at, expires_at = windows(action_type, row, now, cfg)
-    cur = con.execute(
-        """INSERT OR IGNORE INTO action_queue
-             (action_type, target_tweet_id, target_user_id, content, autonomy_tier,
-              critic_score, linter_flags, injection_flag, status, auto_release_at,
-              expires_at, source, strategy, algo_score)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', ?, ?, 'discovered', ?, NULL)""",
-        (action_type, row["tweet_id"], row.get("author_id"), draft, tier, score,
-         json.dumps(flags), int(injection), auto_release_at, expires_at, strategy),
+def _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) -> list[Assessment]:
+    source = _thread_texts(row)
+    assessments = []
+    for draft in candidates:
+        flags = [flag for part in draft.parts for flag in lint(part, draft.action_type, cfg)]
+        if any(_echoes_instructions(part, source) for part in draft.parts):
+            flags.append("injection")
+        assessments.append(Assessment(draft, list(dict.fromkeys(flags))))
+
+    eligible = [result for result in assessments if not result.flags]
+    if not eligible:
+        return assessments
+    texts = list(dict.fromkeys([*source, *recent, *(part for r in eligible for part in r.draft.parts)]))
+    vectors = embed_fn(texts, cfg)
+    if vectors is None:
+        for result in eligible:
+            result.flags.append("embeddings_unavailable")
+        return assessments
+
+    by_text = dict(zip(texts, vectors, strict=True))
+    thread_vectors = [by_text[text] for text in source]
+    recent_vectors = [by_text[text] for text in recent]
+    g = cfg["gate"]
+    limit = g["cosine_similarity_max"]
+    for result in eligible:
+        draft = result.draft
+        parts = [by_text[part] for part in draft.parts]
+        if any(max_similarity(part, thread_vectors) > limit for part in parts):
+            result.flags.append("dup_thread")
+        if any(max_similarity(part, recent_vectors + parts[:i]) > limit for i, part in enumerate(parts)):
+            result.flags.append("dup_self")
+        if result.flags:
+            continue
+        screened = screen_fn(draft, row, cfg)
+        if screened is None:
+            result.flags.append("screen_unavailable")
+            continue
+        if screened.injection_suspected:
+            result.flags.append("injection")
+        if not screened.on_topic:
+            result.flags.append("off_topic")
+        if not screened.grounded:
+            result.flags.append("ungrounded")
+        predictions = screened.probabilities
+        if g.get("negative_signal_gate", True):
+            result.flags.extend(flag for signal, flag in NEGATIVE_FLAGS.items()
+                                if predictions[signal] >= g.get("negative_signal_max", 0.5))
+        if result.flags:
+            continue
+        result.critic_score, injected = critic_fn("\n\n".join(draft.parts), row, cfg)
+        if injected:
+            result.flags.append("injection")
+            continue
+        if result.critic_score is not None and result.critic_score < g["critic_discard_below"]:
+            result.flags.append("critic_rejected")
+            continue
+        if g.get("algo_scorer_enabled"):
+            result.algo_score = ranker.score_draft(predictions)
+        result.author_engagement = predictions["reply_engaged_by_author"] if draft.action_type == "reply" else 0.0
+        result.profile_click = predictions["profile_click"]
+    return assessments
+
+
+def _winner(assessments: list[Assessment]) -> Assessment | None:
+    eligible = [assessment for assessment in assessments if not assessment.flags]
+    if not eligible:
+        return None
+    ranked = all(result.algo_score is not None for result in eligible)
+    return max(eligible, key=lambda result: (
+        result.algo_score if ranked else result.critic_score or 0.0,
+        result.author_engagement,
+        result.profile_click,
+    ))
+
+
+def _tracked(con, tweet_id: str) -> bool:
+    return con.execute(
+        "SELECT 1 FROM action_queue WHERE action_type IN ('reply','quote') AND target_tweet_id=?",
+        (tweet_id,),
+    ).fetchone() is not None
+
+
+def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | None:
+    source = row.get("source", "discovered")
+    tweet_id = row.get("tweet_id")
+    failures = [{"action_type": r.draft.action_type, "flags": r.flags} for r in assessments if r.flags]
+    flags = {flag for failure in failures for flag in failure["flags"]}
+    rejected = result is None and bool(flags) and not flags & UNAVAILABLE_FLAGS
+    decision = "enqueued" if result else "rejected" if rejected else "no_draft"
+    status = "PENDING_REVIEW" if result else "REJECTED"
+    injected = bool(flags & INJECTION_FLAGS)
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if tweet_id is not None and _tracked(con, tweet_id):
+            return None
+        # Review and dispatch can change duplicate references during evaluation.
+        if result is not None and _recent(con) != recent:
+            return None
+        con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)", (tweet_id, decision))
+        if failures:
+            con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES (?, ?, ?)",
+                        ("gate_injection" if injected and not rejected else "gate_rejection",
+                         tweet_id, json.dumps(failures)))
+        if not result and not rejected:
+            return None
+
+        action = result.draft.action_type if result else assessments[0].draft.action_type
+        tier, auto, expiry = 3, None, None
+        if result and source == "discovered":
+            away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
+            tier = tier_for(result.critic_score, cfg, away)
+            auto, expiry = windows(action, row, now or datetime.now(timezone.utc), cfg)
+        strategy = (learn.pick_strategy(con, cfg) if source == "discovered"
+                    else "thread" if action == "thread" else "ideation")
+        content = "\n\n".join(result.draft.parts) if result else None
+        cur = con.execute(
+            """INSERT INTO action_queue
+               (action_type, target_tweet_id, target_user_id, content, autonomy_tier, critic_score,
+                linter_flags, injection_flag, status, auto_release_at, expires_at, source, strategy, algo_score)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (action, tweet_id, row.get("author_id"), content, tier, result.critic_score if result else None,
+             json.dumps([] if result else sorted(flags)), int(injected and rejected), status,
+             auto, expiry, source, strategy, result.algo_score if result else None),
+        )
+    return cur.lastrowid if result else None
+
+
+def _recent(con: sqlite3.Connection) -> list[str]:
+    executed = con.execute(
+        """SELECT q.content FROM execution_ledger l JOIN action_queue q
+             ON l.executed_tweet_id=q.executed_tweet_id AND l.action_type=q.action_type
+           WHERE q.status='EXECUTED' AND q.content IS NOT NULL
+           ORDER BY l.executed_at DESC, l.id DESC LIMIT 50"""
     )
-    return cur.rowcount > 0
-
-
-def _log_gate(con: sqlite3.Connection, post: dict, outcome: str) -> None:
-    """Record a gate decision ('enqueued'|'rejected'|'no_draft') for the reject-rate breaker."""
-    con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)",
-                (post["tweet_id"], outcome))
+    queued = con.execute(
+        """SELECT content, action_type FROM action_queue WHERE content IS NOT NULL AND
+           status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED','EXECUTING','EXECUTION_UNKNOWN','DRY_RUN')
+           ORDER BY id DESC LIMIT 50"""
+    )
+    return [r[0] for r in executed] + [
+        part for text, action in queued for part in (text.split("\n\n") if action == "thread" else (text,))
+        if part.strip()
+    ]
 
 
 def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | None,
@@ -137,49 +270,41 @@ def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | No
            WHERE (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
                                AND d.author_follower_count BETWEEN ? AND ?))
              AND NOT EXISTS (SELECT 1 FROM action_queue q
-                             WHERE q.action_type='reply' AND q.target_tweet_id=d.tweet_id)""",
+                             WHERE q.action_type IN ('reply','quote') AND q.target_tweet_id=d.tweet_id)""",
         (lo, min_velocity, lo, hi),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
+def _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn) -> int | None:
+    candidates = draft_fn(row, cfg)
+    recent = _recent(con) if candidates else []
+    assessments = _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) if candidates else []
+    result = _winner(assessments)
+    return _write_decision(con, row, assessments, result, recent, now, cfg)
+
+
 def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
-                draft_fn=drafter_mod.draft, critic_fn=critic_mod.score, *,
-                follower_band: tuple[int, int] | None = None) -> int:
-    """Draft + gate every un-queued fresh post; enqueue survivors. Returns rows enqueued."""
-    now = now or datetime.now(timezone.utc)
-    away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
+                draft_fn=drafter.draft, critic_fn=critic.score, *,
+                follower_band: tuple[int, int] | None = None,
+                embed_fn=embed, screen_fn=critic.screen) -> int:
+    """Assess fresh discovered posts and queue at most one eligible draft per target."""
     min_score = cfg.get("llm", {}).get("min_post_score", 0.35)
-    recent = [r[0] for r in con.execute(
-        "SELECT content FROM action_queue WHERE content IS NOT NULL ORDER BY id DESC LIMIT 50")]
-    enq = 0
     min_velocity = cfg["discovery"].get("min_velocity", 0.1)
-    for post in _unqueued_posts(con, follower_band, min_velocity):
-        if score_post(post, cfg, now) < min_score:
+    enqueued = 0
+    for row in _unqueued_posts(con, follower_band, min_velocity):
+        tick = now or datetime.now(timezone.utc)
+        score = score_post(row, cfg, tick)
+        if not score or score < min_score:
             continue
-        cands = draft_fn(post, cfg)
-        if not cands:
-            with con:
-                _log_gate(con, post, "no_draft")
-            continue
-        chosen = next((c for c in cands if not lint(c, post, "reply", cfg, recent)), None)
-        if chosen is None:
-            with con:
-                _log_gate(con, post, "rejected")    # all candidates failed Stage 1
-            continue
-        cscore, inj_llm = critic_fn(chosen, post, cfg)
-        tier = tier_for(cscore, cfg, away)
-        if tier is None:
-            with con:
-                _log_gate(con, post, "rejected")    # critic discard
-            continue
-        inj = bool(inj_llm) or injection_flags(chosen, post)
-        strategy = learn.pick_strategy(con, cfg)
-        with con:
-            queued = enqueue(con, post, chosen, "reply", tier, cscore, [], inj, now, cfg, strategy)
-            if queued:
-                _log_gate(con, post, "enqueued")
-        if queued:
-            recent.append(chosen)
-            enq += 1
-    return enq
+        qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn)
+        enqueued += qid is not None
+    return enqueued
+
+
+def process_seed(con: sqlite3.Connection, seed: str, cfg: dict, *,
+                 draft_fn=drafter.draft, embed_fn=embed, screen_fn=critic.screen,
+                 critic_fn=critic.score) -> int | None:
+    """Apply the same gate to originals without assigning an X target."""
+    return _process(con, {"text": seed, "source": "ideation"}, llm.local_seed_config(cfg), None,
+                    draft_fn, embed_fn, screen_fn, critic_fn)

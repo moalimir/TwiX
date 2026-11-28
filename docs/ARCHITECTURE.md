@@ -81,16 +81,13 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 
 ### 3.2 Worker — intelligence (credential-free)
 - **Scorer:** ranks by freshness, reply/bookmark velocity, relevance; discards >45 min.
-- **Drafter:** calls local Ollama or OpenRouter with a structured prompt = parent tweet + top-5 replies (fenced as untrusted data) + 3–5 few-shot voice samples. Produces 2–3 angles or `SKIP`.
-- **Injection screen:** see §6. Rejects drafts that follow embedded instructions, go off-topic, or introduce ungrounded content; sets `injection_flag`.
-- **Stage 1 linter (deterministic, zero-cost):** length 40–240, no banned openers/emojis/exclamations/hashtags, <2 `@mentions`, cosine <0.78 vs parent and existing replies via local embeddings.
-- **Stage 2 critic (optional, config-gated):** independent evaluator, 1–10 on specificity/novelty/cadence/grounding. Maps to tier (see §5). When off, drafts default to Tier 3.
-- **Algorithm-aware scorer:** scores each candidate with a locally vendored copy of X's open-source ranker (`xai-org/x-algorithm`); the top-predicted draft is preferred. Weights are versioned from the repo, never hardcoded. Stored in `action_queue.algo_score`.
-- **Negative-signal gate:** estimates block/mute/report/"show less" risk and drops high-risk drafts (these cut account-wide reach). Risk recorded in `linter_flags`.
-- **Author-engagement bias:** favors replies that invite the original author to respond (highest-weight signal) and spark profile visits.
-- **Cross-time self-dedup:** also rejects drafts too similar (same embeddings) to the operator's own recent executed content, not just the current thread.
-- **Ideation drafting:** on an operator seed (`source=ideation`) expands a topic into original post/thread candidates — same gate, no discovery parent.
-- Output: one `PENDING_REVIEW` row in `action_queue`. Never a network write.
+- **Drafter** uses loopback Ollama by default to produce two or three typed candidates or `SKIP`. Context includes the parent, author bio, and top replies or an operator seed. Three to five voice samples guide style. Source and samples are separately fenced as escaped JSON data. OpenRouter is explicit for shareable discovery prompts. Operator seeds stay local.
+- **Stage 1 linter** enforces length, prohibited phrasing and punctuation, mention limits, and the original-post link rule. Local Ollama embeddings supply cosine comparisons against the thread and recent confirmed posts from the ledger, as well as pending proposals and dry-run history.
+- **Required screen** independently rejects instruction echoes, off-topic drafts, unsupported claims, and high predicted block, mute, report, or show-less risk. Plausible alternative drafts can still pass. An unavailable embedding or screen defers the draft for retry.
+- **Stage 2 critic** optionally grades specificity, novelty, cadence, and grounding from 1 to 10. It can use a separately configured model. The worker applies the current ACTIVE or AWAY threshold and starts the veto window when it saves the proposal. With the critic off or unavailable, a draft that passes the required gates gets Tier 3.
+- **Candidate ranking** applies eight weights from the pinned xAI value-model source to TwiX's engagement estimates. The selected score is stored in `action_queue.algo_score`. When scores are unavailable for comparison, selection falls back to the critic. Ties favor engagement from the original author and then profile visits.
+- **Persistence** writes one `PENDING_REVIEW` proposal per discovery target. An all-rejected set produces a terminal record without publishable text. Flags live on that record and per-candidate reasons are stored in the audit log. Embedding and model calls run before SQLite writes.
+- **Ideation** sends operator seeds through the same gate without a discovery parent. Original posts and threads both enter Tier 3 review. The operator can approve a single post for dispatch. Threads stay in review since publication would require multiple independently accounted writes.
 
 ### 3.3 Operator — control bot (Telegram)
 - Pushes a draft card per pending item: content, parent link, scores, flags, and (Tier 2) a countdown. Inline: **Approve Now / Edit / Hold / Drop**.
@@ -145,7 +142,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 | `action_type` | `reply` · `quote` · `follow` · `like` · `post` |
 | `target_tweet_id` | nullable for original posts |
 | `target_user_id` | |
-| `content` | draft text (nullable for like/follow) |
+| `content` | draft text or the ordered parts of a review-only thread. Rejected drafts and non-content actions can leave it empty. |
 | `autonomy_tier` | 1 · 2 · 3 |
 | `critic_score` | nullable when critic disabled |
 | `linter_flags` | JSON |
@@ -156,7 +153,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 | `source` | `discovered` · `manual` · `ideation` |
 | `scheduled_for` | nullable; earliest run time for manual/evergreen posts |
 | `strategy` | growth play (bandit arm) this action belongs to |
-| `algo_score` | predicted score from X's open-source ranker |
+| `algo_score` | weighted score from TwiX estimates and pinned xAI defaults when available |
 | | `UNIQUE(action_type, target_tweet_id)` |
 
 ### `execution_ledger` (immutable, append-only)
@@ -261,7 +258,7 @@ x-growth-engine/            # repo root (dir: TwiX)
 - **Patch locally** when upstream lags: XActions' self-healing query-ID discovery absorbs many X changes; the fence is a small local patch when it does not.
 - A failed smoke test keeps the pinned version and alerts — it never auto-upgrades a running writer.
 
-**Algorithm scorer.** X's open-source ranker (`xai-org/x-algorithm`) is vendored read-only and re-pulled on update. It is a *scoring input only*, never a write path, and the repo's own weights are used — blog-reported numbers are ignored. If X stops publishing it or it diverges from production ranking, the scorer degrades to the LLM critic.
+**Algorithm scorer.** The [pinned xAI source](../vendor/x-algorithm/README.md) provides the value-model weights and arithmetic. TwiX supplies engagement estimates for the candidate and reads the weights from the vendored defaults. The production checkpoint and viewer history are unavailable. Update to a reviewed upstream revision and rerun the ranker fixtures before changing the pin.
 
 **Owning stealth (optional, deferred).** If upstream stealth proves weak, vendor `twscrape` and `XActions` as git submodules under `vendor/` behind thin adapters (`services/common/scrape.py`, `.../execute.py`) so our code never touches their internals and upstream updates don't ripple. Local stealth patches — per-session UA/TLS rotation, human timing curves (not flat jitter), typo-then-correct typing, viewport/profile variance, daily action-type mix — live as a re-appliable patch set. Do this only where a measured gap bites; it raises maintenance cost.
 

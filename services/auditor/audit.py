@@ -82,10 +82,13 @@ def critic_reject_rate(con: sqlite3.Connection, now: datetime, window_h: int = 2
 
 
 def injection_count(con: sqlite3.Connection, now: datetime, window_h: int = 24) -> int:
-    since = (now - timedelta(hours=window_h)).strftime(LEDGER_FMT)  # created_at is space-format
+    """Count flagged queue rows and gate injection events over the same window."""
+    since = (now - timedelta(hours=window_h)).strftime(LEDGER_FMT)
     return con.execute(
-        "SELECT COUNT(*) FROM action_queue WHERE injection_flag=1 AND created_at>=?",
-        (since,)).fetchone()[0]
+        """SELECT (SELECT COUNT(*) FROM action_queue WHERE injection_flag=1 AND created_at>=?)
+                + (SELECT COUNT(*) FROM audit_log WHERE kind='gate_injection' AND sampled_at>=?)""",
+        (since, since),
+    ).fetchone()[0]
 
 
 def ledger_anomaly(con: sqlite3.Connection, now: datetime, cfg: dict) -> bool:

@@ -9,11 +9,12 @@ Commands: /status /pause /resume /mode /post /schedule /draft /edit /queue /stat
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 
 from services.common.db import connect
-from services.intelligence import drafter
+from services.intelligence import gate
 from services.operator import queue_ops, scheduler, stats
 
 log = logging.getLogger("twix.operator.bot")
@@ -31,6 +32,7 @@ def _authed(update) -> bool:
 def _card_text(row: dict) -> str:
     return (f"#{row['id']} {row['action_type']} · tier {row['autonomy_tier']} · "
             f"src {row.get('source')}"
+            + (" · review only" if row["action_type"] == "thread" else "")
             + (f" · INJECTION" if row.get("injection_flag") else "")
             + f"\n\n{row.get('content') or ''}")
 
@@ -176,16 +178,24 @@ async def cmd_draft(update, context):
     topic = " ".join(context.args)
     if not topic:
         return await _reply(update, "usage: /draft <topic>")
-    cfg = context.application.bot_data["cfg"]
-    cands = drafter.draft({"text": topic, "author_handle": "(seed)", "top_replies": None}, cfg)
-    if not cands:
-        return await _reply(update, "no draft (LLM not configured or returned SKIP)")
+    bot_data = context.application.bot_data
+    async with bot_data["draft_lock"]:
+        row = await asyncio.to_thread(_draft_seed, topic, bot_data["cfg"])
+    if row is None:
+        return await _reply(update, "No original draft passed the quality gate.")
+    await _reply(update, _card_text(row))
+
+
+def _draft_seed(topic: str, cfg: dict) -> dict | None:
     con = connect()
     try:
-        qid = queue_ops.enqueue_manual(con, cands[0], strategy="ideation"); queue_ops.touch_human(con)
+        qid = gate.process_seed(con, topic, cfg)
+        queue_ops.touch_human(con)
+        if qid is not None:
+            return dict(con.execute("SELECT * FROM action_queue WHERE id=?", (qid,)).fetchone())
     finally:
         con.close()
-    await _reply(update, f"drafted original #{qid}:\n{cands[0]}")
+    return None
 
 
 async def cmd_edit(update, context):
@@ -248,11 +258,12 @@ def build_app(cfg: dict):
 
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).build()
     app.bot_data["cfg"] = cfg
+    app.bot_data["draft_lock"] = asyncio.Lock()
     for name, fn in [("status", cmd_status), ("pause", cmd_pause), ("resume", cmd_resume),
                      ("killswitch", cmd_killswitch), ("mode", cmd_mode), ("post", cmd_post),
                      ("schedule", cmd_schedule), ("draft", cmd_draft), ("edit", cmd_edit),
                      ("queue", cmd_queue), ("stats", cmd_stats), ("reconcile", cmd_reconcile)]:
-        app.add_handler(CommandHandler(name, fn))
+        app.add_handler(CommandHandler(name, fn, block=name != "draft"))
     app.add_handler(CallbackQueryHandler(on_button))
     return app
 
@@ -274,9 +285,11 @@ async def push_new_cards(app, cfg: dict, seen: set) -> None:
         if row["id"] in seen:
             continue
         seen.add(row["id"])
+        controls = [InlineKeyboardButton("Hold", callback_data=f"hold:{row['id']}")]
+        if row["action_type"] != "thread":
+            controls.insert(0, InlineKeyboardButton("Approve", callback_data=f"approve:{row['id']}"))
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Approve", callback_data=f"approve:{row['id']}"),
-             InlineKeyboardButton("Hold", callback_data=f"hold:{row['id']}")],
+            controls,
             [InlineKeyboardButton("Drop", callback_data=f"drop:{row['id']}")],
         ])
         await app.bot.send_message(chat_id=chat_id, text=_card_text(row), reply_markup=kb)

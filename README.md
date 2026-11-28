@@ -46,6 +46,38 @@ quality gate. Check that enriched `discovered_posts` rows have author bios and u
 to five reply snapshots, candidate recency comes from observed replies, and the burner remains
 healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
 
+## Phase 2 drafting and calibration
+
+1. Add three to five real samples of your writing as blockquotes in
+   [persona_examples.md](config/prompts/persona_examples.md). The worker skips
+   generation until at least three distinct samples are available.
+2. Serve the configured chat model and `llm.embedding_model` (default
+   `nomic-embed-text`) in Ollama. The similarity gate always uses local Ollama
+   embeddings. The default `auto` setting uses loopback Ollama for all prompts.
+   Hosted discovery requires explicit `llm.provider: openrouter` and
+   `llm.hosted_public_prompts: true`. Use that mode only with public source
+   threads and reviewed voice samples free of personal information. Telegram
+   seeds always use Ollama, with `llm.local_ideation_model` for hosted setups.
+3. Run `python -m services.worker.main --once` to review proposed replies and quotes.
+   The Telegram `/draft <topic>` command runs seeded originals through the same
+   gate. Original posts require approval. Thread drafts show their parts for
+   review and stay outside single-action dispatch.
+
+Keep dry-run on and auto-release off while calibrating. Rate the selected draft
+for each of 50–100 real discovery posts. Save a CSV with
+`source_post_id,operator_acceptable,critic_score` or JSONL with the same keys.
+Use true or false for acceptance. Record false with a blank score when no draft
+was produced. A critic score is optional.
+
+```sh
+python scripts/evaluate_drafts.py labels.csv
+```
+
+The report checks the PRD's 70% acceptance target and shows disagreements at the
+critic's discard and Tier 2 thresholds. The [offline ranker](vendor/x-algorithm/README.md)
+uses pinned upstream weights with TwiX's engagement estimates. The production
+checkpoint and viewer-history inputs are unavailable.
+
 ## Status
 
 The worker implements discovery, drafting, and the quality gate. The operator

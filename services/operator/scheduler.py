@@ -54,16 +54,23 @@ def expire_overdue(con: sqlite3.Connection, now: datetime) -> int:
     return con.executemany("UPDATE action_queue SET status='EXPIRED' WHERE id=?", expired).rowcount
 
 
-def promote_tier2(con: sqlite3.Connection, now: datetime) -> int:
+def promote_tier2(con: sqlite3.Connection, now: datetime, away_threshold: float = 9.0) -> int:
     """Promote eligible Tier 2 items to AUTO_RELEASED — only if auto-release is enabled."""
-    enabled = con.execute("SELECT auto_release_enabled FROM system_state WHERE id=1").fetchone()[0]
+    enabled, mode = con.execute("SELECT auto_release_enabled, mode FROM system_state WHERE id=1").fetchone()
+    if not enabled or mode == "AWAY":
+        con.execute(
+            """UPDATE action_queue SET status='PENDING_REVIEW' WHERE status='AUTO_RELEASED'
+               AND (?=0 OR critic_score IS NULL OR critic_score < ?)""",
+            (enabled, away_threshold),
+        )
     if not enabled:
         return 0
     due = []
     for qid, release, expiry in con.execute(
         """SELECT id, auto_release_at, expires_at FROM action_queue
            WHERE status='PENDING_REVIEW' AND autonomy_tier=2 AND injection_flag=0
-             AND auto_release_at IS NOT NULL"""
+             AND auto_release_at IS NOT NULL AND (?!='AWAY' OR critic_score>=?)""",
+        (mode, away_threshold),
     ):
         try:
             if parse_queue_time(release) <= now and (expiry is None or parse_queue_time(expiry) > now):
@@ -97,7 +104,7 @@ def pop_ready(con: sqlite3.Connection, now: datetime) -> dict | None:
     ready = None
     for row in con.execute(
         """SELECT * FROM action_queue
-           WHERE status IN ('APPROVED','AUTO_RELEASED')
+           WHERE (status='APPROVED' OR (status='AUTO_RELEASED' AND injection_flag=0)) AND action_type!='thread'
            ORDER BY CASE status WHEN 'APPROVED' THEN 0 ELSE 1 END, id"""
     ):
         try:
@@ -175,7 +182,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
             return {"status": "execution_pending"}
 
         expire_overdue(con, now)
-        promote_tier2(con, now)
+        promote_tier2(con, now, cfg.get("gate", {}).get("critic_tier2_threshold_away", 9.0))
         row = pop_ready(con, now)
         if row is None:
             return {"status": "idle"}

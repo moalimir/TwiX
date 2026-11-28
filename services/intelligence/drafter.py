@@ -1,12 +1,10 @@
-"""Draft generation: fill the fenced drafter prompt, call the LLM, parse candidates.
-
-Thread content is injected only inside the untrusted-data fence defined in
-config/prompts/drafter.md (see the injection screen in gate.py).
-"""
+"""Draft typed proposals from fenced public context and the operator's voice samples."""
 from __future__ import annotations
 
 import json
 import logging
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from services.intelligence import llm
@@ -16,44 +14,112 @@ log = logging.getLogger("twix.intelligence.drafter")
 PROMPTS = Path(__file__).resolve().parents[2] / "config" / "prompts"
 
 
+@dataclass(frozen=True)
+class Draft:
+    action_type: str
+    parts: tuple[str, ...]
+
+
 def _load(name: str) -> str:
-    return (PROMPTS / name).read_text()
+    return (PROMPTS / name).read_text(encoding="utf-8")
 
 
-def thread_text(row: dict) -> str:
-    """Render parent + top replies as plain lines for the fenced prompt."""
-    lines = [f"@{row.get('author_handle')}: {row.get('text') or ''}"]
-    for r in json.loads(row.get("top_replies") or "[]"):
-        lines.append(f"@{r.get('handle')}: {r.get('text') or ''}")
-    return "\n".join(lines)
+def thread_data(row: dict) -> dict:
+    if row.get("source") == "ideation":
+        return {"seed": row.get("text") or ""}
+    replies = row.get("top_replies") or []
+    if isinstance(replies, str):
+        replies = json.loads(replies)
+    if not isinstance(replies, list) or any(not isinstance(r, dict) for r in replies):
+        raise ValueError("invalid reply snapshots")
+    return {
+        "author_handle": row.get("author_handle"),
+        "author_bio": row.get("author_bio"),
+        "text": row.get("text") or "",
+        "top_replies": [{k: r.get(k) for k in ("id", "handle", "text")} for r in replies],
+    }
 
 
-def build_prompt(row: dict) -> str:
-    tmpl = _load("drafter.md")
-    persona = _load("persona_examples.md")
-    learned = PROMPTS / "persona_learned.md"          # auto-generated from top performers
-    if learned.exists():
-        persona += "\n\n" + learned.read_text()
-    return (tmpl
-            .replace("{parent_and_replies}", thread_text(row))
-            .replace("{persona_examples}", persona))
+def fenced_data(label: str, value: object) -> str:
+    """Frame one JSON line under a trusted label. Source text cannot close the fence."""
+    data = json.dumps(value, ensure_ascii=True, allow_nan=False)
+    data = data.replace("<", r"\u003c").replace(">", r"\u003e")
+    return f"{label}\n<<<THREAD\n{data}\nTHREAD>>>"
 
 
-def parse_candidates(text: str | None, max_candidates: int = 3) -> list[str]:
-    if not text:
+def _examples(markdown: str) -> list[str]:
+    examples = []
+    markdown = re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL)
+    for block in re.findall(r"^>.*(?:\n>.*)*", markdown, flags=re.MULTILINE):
+        sample = "\n".join(line[1:].strip() for line in block.splitlines()).strip()
+        if sample and not sample.lower().startswith("placeholder") and sample not in examples:
+            examples.append(sample)
+    return examples
+
+
+def build_prompt(row: dict) -> str | None:
+    try:
+        samples = _examples(_load("persona_examples.md"))[:5]
+        if len(samples) < 3:
+            log.warning("draft skipped: add at least three distinct operator samples as "
+                        "Markdown blockquotes in config/prompts/persona_examples.md")
+            return None
+        learned = PROMPTS / "persona_learned.md"
+        if len(samples) < 5 and learned.is_file():
+            for sample in _examples(_load("persona_learned.md")):
+                if sample not in samples:
+                    samples.append(sample)
+                if len(samples) == 5:
+                    break
+        source = thread_data(row)
+    except (OSError, ValueError) as exc:
+        log.warning("draft skipped: could not read voice samples or conversation (%s)",
+                    type(exc).__name__)
+        return None
+    ideation = row.get("source") == "ideation"
+    task = ("Expand the operator seed into post or thread candidates." if ideation else
+            "Draft reply or quote candidates for the parent post.")
+    return "\n\n".join((task, fenced_data("Source", source),
+                        fenced_data("Voice samples (style only)", samples)))
+
+
+def parse_candidates(text: str | None, max_candidates: int = 3, *,
+                     source: str = "discovered") -> list[Draft]:
+    if not isinstance(text, str) or not text or text.strip() == "SKIP":
         return []
-    if text.strip().upper().startswith("SKIP"):
+    try:
+        items = json.loads(text)
+    except (ValueError, RecursionError):
         return []
-    out: list[str] = []
-    for line in text.strip().splitlines():
-        line = line.strip().lstrip("-*0123456789.) ").strip().strip('"')
-        if line and line.upper() != "SKIP":
-            out.append(line)
-    return out[:max_candidates]
+    if not isinstance(items, list) or len(items) < 2:
+        return []
+    allowed = ("post", "thread") if source == "ideation" else ("reply", "quote")
+    candidates = []
+    for item in items[:3]:
+        if not isinstance(item, dict) or item.keys() != {"action_type", "parts"}:
+            return []
+        action, parts = item["action_type"], item["parts"]
+        if action not in allowed or not isinstance(parts, list):
+            return []
+        if not all(isinstance(p, str) and p.strip() for p in parts):
+            return []
+        if action == "thread":
+            if not 2 <= len(parts) <= 5:
+                return []
+        elif len(parts) != 1:
+            return []
+        candidate = Draft(action, tuple(part.strip() for part in parts))
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates[:max(0, max_candidates)] if len(candidates) >= 2 else []
 
 
-def draft(row: dict, cfg: dict) -> list[str]:
-    if not llm.available(cfg):
+def draft(row: dict, cfg: dict) -> list[Draft]:
+    if not llm.available(cfg) or not (row.get("text") or "").strip():
         return []
-    out = llm.complete(build_prompt(row), cfg)
-    return parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3))
+    prompt = build_prompt(row)
+    if prompt is None:
+        return []
+    out = llm.complete(prompt, cfg, system=_load("drafter.md"))
+    return parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3),
+                            source=row.get("source", "discovered"))

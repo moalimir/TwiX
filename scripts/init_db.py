@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS candidates (
 
 CREATE TABLE IF NOT EXISTS action_queue (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    action_type       TEXT NOT NULL,           -- reply|quote|follow|like|post
+    action_type       TEXT NOT NULL,           -- reply|quote|follow|like|post|thread (review only)
     target_tweet_id   TEXT,                    -- nullable for original posts
     target_user_id    TEXT,
     content           TEXT,                    -- draft text (nullable for like/follow)
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS action_queue (
     source            TEXT NOT NULL DEFAULT 'discovered',  -- discovered|manual|ideation
     scheduled_for     TEXT,                    -- manual/evergreen posts: earliest run time
     strategy          TEXT,                    -- growth play this action belongs to (bandit arm)
-    algo_score        REAL,                    -- predicted score from X's open-source ranker
+    algo_score        REAL,                    -- TwiX estimate weighted using pinned xAI defaults
     UNIQUE(action_type, target_tweet_id)
 );
 

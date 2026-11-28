@@ -90,6 +90,22 @@ def test_caps(tmp_path: Path):
     assert scheduler.caps_ok(con, "like", NOW, CFG, away=False) is True    # uncapped
 
 
+def test_auto_release_rechecks_away_threshold_and_switch(tmp_path: Path):
+    con = _con(tmp_path)
+    earlier = _add(con, status="AUTO_RELEASED", autonomy_tier=2, auto_release_at=PAST, expires_at=FUTURE)
+    eligible = _add(con, status="PENDING_REVIEW", autonomy_tier=2, auto_release_at=PAST, expires_at=FUTURE)
+    with con:
+        con.execute("UPDATE system_state SET mode='AWAY', auto_release_enabled=1 WHERE id=1")
+        con.execute("UPDATE action_queue SET critic_score=8.8 WHERE id=?", (earlier,))
+        con.execute("UPDATE action_queue SET critic_score=9.1 WHERE id=?", (eligible,))
+    assert scheduler.promote_tier2(con, NOW) == 1
+    assert scheduler.pop_ready(con, NOW)["id"] == eligible
+    assert con.execute("SELECT status FROM action_queue WHERE id=?", (earlier,)).fetchone()[0] == "PENDING_REVIEW"
+    con.execute("UPDATE system_state SET auto_release_enabled=0 WHERE id=1")
+    assert scheduler.promote_tier2(con, NOW) == 0
+    assert scheduler.pop_ready(con, NOW) is None
+
+
 def test_dispatch_dry_run(tmp_path: Path):
     con = _con(tmp_path)
     qid = _add(con, status="APPROVED")
@@ -252,7 +268,8 @@ def test_stats(tmp_path: Path):
 
 if __name__ == "__main__":
     import tempfile
-    for fn in (test_expire_overdue, test_promote_tier2_gated, test_caps, test_dispatch_dry_run,
+    for fn in (test_expire_overdue, test_promote_tier2_gated, test_caps,
+               test_auto_release_rechecks_away_threshold_and_switch, test_dispatch_dry_run,
                test_dispatch_live_success, test_dispatch_error_trips_breaker, test_failed_ledger_commit_never_replays_send,
                test_restart_recovers_claim_and_serializes_dispatch, test_ambiguous_results_pause_for_reconciliation,
                test_dispatch_compares_schedule_and_expiry_as_instants, test_cap_blocks_dispatch,

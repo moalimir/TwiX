@@ -1,15 +1,12 @@
-# Persona voice samples (few-shot)
+# Operator voice samples
 
-Replace the placeholders with 5-15 of YOUR OWN real replies or posts. These anchor
-the drafter to your voice. Short, technical, no hype. One per block.
+Add at least three distinct replies or posts that you wrote. Use one Markdown
+blockquote per sample, with a blank line between samples. Prefix every line of a
+multiline sample with `>`. The drafter uses the first five examples. When there
+are three or four, it can fill the remaining slots from published top performers.
 
----
+> placeholder: paste your own writing here
 
-<!-- EXAMPLE — replace with your own writing -->
-> placeholder: your reply here
+> placeholder: paste another reply or post here
 
-<!-- EXAMPLE — replace with your own writing -->
-> placeholder: your reply here
-
-<!-- EXAMPLE — replace with your own writing -->
-> placeholder: your reply here
+> placeholder: paste a third reply or post here

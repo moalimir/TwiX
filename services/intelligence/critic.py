@@ -1,37 +1,65 @@
-"""Stage 2 independent critic (optional, config-gated).
-
-Returns (overall_score, injection_suspected). When the critic is disabled or no LLM
-is available, returns (None, False) — the gate then treats the draft as Tier 3.
-"""
+"""Required source and risk screening plus the optional Stage 2 quality critic."""
 from __future__ import annotations
 
 import json
-import logging
-import re
+from dataclasses import dataclass
 
 from services.intelligence import llm
-from services.intelligence.drafter import _load, thread_text
+from services.intelligence.drafter import Draft, _load, fenced_data, thread_data
+from services.intelligence.ranker import HEADS
 
-log = logging.getLogger("twix.intelligence.critic")
-
-_JSON = re.compile(r"\{.*\}", re.DOTALL)
+PROBABILITIES = (*HEADS, "reply_engaged_by_author")
 
 
-def _parse(text: str | None) -> tuple[float | None, bool]:
-    if not text:
-        return None, False
-    m = _JSON.search(text)
-    if not m:
-        return None, False
-    try:
-        data = json.loads(m.group(0))
-        return float(data.get("overall")), bool(data.get("injection_suspected", False))
-    except (ValueError, TypeError):
-        return None, False
+@dataclass(frozen=True)
+class Screen:
+    on_topic: bool
+    grounded: bool
+    injection_suspected: bool
+    probabilities: dict[str, float]
+
+
+def _object(text: str | None) -> dict:
+    if isinstance(text, str) and text:
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                return data
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
+def _evaluation_prompt(row: dict, candidate: str | dict) -> str:
+    return "\n\n".join((fenced_data("Source", thread_data(row)), fenced_data("Candidate", candidate)))
+
+
+def screen(draft: Draft, row: dict, cfg: dict) -> Screen | None:
+    prompt = _evaluation_prompt(row, {"action_type": draft.action_type, "parts": draft.parts})
+    data = _object(llm.complete(prompt, cfg, system=_load("screen.md")))
+    on_topic, grounded, injection = (data.get(k) for k in ("on_topic", "grounded", "injection_suspected"))
+    if any(type(value) is not bool for value in (on_topic, grounded, injection)):
+        return None
+    probabilities = data.get("probabilities")
+    if not isinstance(probabilities, dict):
+        return None
+    for key in PROBABILITIES:
+        value = probabilities.get(key)
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            return None
+    return Screen(on_topic, grounded, injection, {k: probabilities[k] for k in PROBABILITIES})
 
 
 def score(draft_text: str, row: dict, cfg: dict) -> tuple[float | None, bool]:
     if not cfg["gate"].get("critic_enabled") or not llm.available(cfg):
         return None, False
-    prompt = (f"{_load('critic.md')}\n\nTHREAD:\n{thread_text(row)}\n\nCANDIDATE REPLY:\n{draft_text}")
-    return _parse(llm.complete(prompt, cfg))
+    options = cfg.get("llm", {})
+    if options.get("critic_model"):
+        cfg = {**cfg, "llm": {**options, "model": options["critic_model"]}}
+    data = _object(llm.complete(_evaluation_prompt(row, draft_text), cfg, system=_load("critic.md")))
+    injection = data.get("injection_suspected")
+    grades = [data.get(key) for key in ("overall", "specificity", "novelty", "cadence", "grounding")]
+    if type(injection) is not bool or any(type(grade) not in (int, float) or not 1 <= grade <= 10
+                                         for grade in grades):
+        return None, injection is True
+    return float(grades[0]), injection

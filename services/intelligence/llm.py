@@ -3,25 +3,29 @@
 `complete` returns None on any error so the gate can skip rather than crash. httpx
 is imported lazily so the deterministic gate and its tests need no network or dep.
 
-Privacy: OpenRouter sends the prompt (including scraped post text) to an external
-service — the operator opts into that by setting a provider/key. Only public post
-content is ever sent; never operator PII.
+OpenRouter is opt-in for the discovery workflow with public, shareable prompts.
+The operator's ideation seeds are always routed to local Ollama.
 """
 from __future__ import annotations
 
 import logging
 import os
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 log = logging.getLogger("twix.intelligence.llm")
 
 OLLAMA_DEFAULT = "http://localhost:11434"
+LOCAL_MODEL = "llama3.1"
 
 
 def resolve_provider(cfg: dict) -> str | None:
-    prov = cfg.get("llm", {}).get("provider", "auto")
-    has_key = bool(os.environ.get("OPENROUTER_API_KEY"))
-    if prov == "openrouter" or (prov == "auto" and has_key):
-        return "openrouter" if has_key else None
+    options = cfg.get("llm", {})
+    prov = options.get("provider", "auto")
+    if prov == "openrouter":
+        if options.get("hosted_public_prompts") is True and os.environ.get("OPENROUTER_API_KEY"):
+            return "openrouter"
+        return None
     if prov in ("ollama", "auto"):
         return "ollama"
     return None
@@ -31,12 +35,30 @@ def available(cfg: dict) -> bool:
     return resolve_provider(cfg) is not None
 
 
+def local_seed_config(cfg: dict) -> dict:
+    options = cfg.get("llm", {})
+    if options.get("provider") != "openrouter":
+        return cfg
+    return {**cfg, "llm": {**options, "provider": "ollama",
+                          "model": options.get("local_ideation_model", LOCAL_MODEL), "critic_model": None}}
+
+
+def local_url() -> str:
+    url = os.environ.get("OLLAMA_HOST", OLLAMA_DEFAULT).rstrip("/")
+    host = urlsplit(url)
+    if (host.scheme not in ("http", "https") or host.username is not None
+            or host.query or host.fragment or not host.hostname
+            or (host.hostname != "localhost" and not ip_address(host.hostname).is_loopback)):
+        raise ValueError("Ollama host must be local")
+    return url
+
+
 def complete(prompt: str, cfg: dict, system: str | None = None) -> str | None:
     provider = resolve_provider(cfg)
     if provider is None:
         log.warning("no LLM provider configured — skipping generation")
         return None
-    model = cfg.get("llm", {}).get("model", "llama3.1")
+    model = cfg.get("llm", {}).get("model", LOCAL_MODEL)
     try:
         import httpx
 
@@ -51,16 +73,17 @@ def complete(prompt: str, cfg: dict, system: str | None = None) -> str | None:
                 timeout=60,
             )
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
-        # ollama
-        host = os.environ.get("OLLAMA_HOST", OLLAMA_DEFAULT)
-        r = httpx.post(
-            f"{host}/api/chat",
-            json={"model": model, "messages": messages, "stream": False},
-            timeout=120,
-        )
-        r.raise_for_status()
-        return r.json()["message"]["content"]
+            content = r.json()["choices"][0]["message"]["content"]
+        else:
+            r = httpx.post(
+                f"{local_url()}/api/chat",
+                json={"model": model, "messages": messages, "stream": False},
+                timeout=120,
+                trust_env=False,
+            )
+            r.raise_for_status()
+            content = r.json()["message"]["content"]
+        return content if isinstance(content, str) else None
     except Exception as e:  # network, auth, parse — fail safe
-        log.warning("LLM call failed (%s): %s", provider, e)
+        log.warning("LLM call failed (%s, %s)", provider, type(e).__name__)
         return None

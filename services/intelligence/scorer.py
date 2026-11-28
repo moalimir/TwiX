@@ -22,7 +22,7 @@ def score_post(row: dict, cfg: dict, now: datetime | None = None) -> float:
     now = now or datetime.now(timezone.utc)
     max_age = cfg["discovery"]["max_post_age_minutes"]
     age = _age_minutes(row["posted_at"], now)
-    if age > max_age:
+    if not 0 <= age <= max_age:
         return 0.0
 
     freshness = 1.0 - (age / max_age)                       # 1 at post time, 0 at the cap

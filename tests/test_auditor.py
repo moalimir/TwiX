@@ -76,6 +76,34 @@ def test_breakers(tmp_path: Path) -> None:
     assert audit.evaluate_breakers(con, CFG, NOW) in ("critic_reject_rate", "injection_spike", "ledger_anomaly")
 
 
+def test_injection_breaker_counts_gate_events_and_flagged_rows(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    boundary = NOW - timedelta(hours=24)
+    recent = boundary.strftime(audit.LEDGER_FMT)
+    stale = (boundary - timedelta(seconds=1)).strftime(audit.LEDGER_FMT)
+    with con:
+        con.executemany(
+            """INSERT INTO action_queue
+               (action_type, target_tweet_id, autonomy_tier, injection_flag, status, created_at)
+               VALUES ('reply', ?, 3, ?, ?, ?)""",
+            [("legacy", 1, "PENDING_REVIEW", recent), ("rejected", 1, "REJECTED", recent),
+             ("survivor", 0, "PENDING_REVIEW", recent), ("stale", 1, "REJECTED", stale)],
+        )
+        con.executemany(
+            "INSERT INTO audit_log (kind, tweet_id, sampled_at) VALUES (?, ?, ?)",
+            [("gate_rejection", "rejected", recent), ("gate_injection", "stale", stale)],
+        )
+    assert audit.injection_count(con, NOW) == 2
+    assert audit.evaluate_breakers(con, CFG, NOW) is None
+
+    with con:
+        con.execute("INSERT INTO audit_log (kind, tweet_id, sampled_at) VALUES ('gate_injection', ?, ?)",
+                    ("survivor", recent))
+    assert audit.injection_count(con, NOW) == 3
+    assert audit.evaluate_breakers(con, CFG, NOW) == "injection_spike"
+    con.close()
+
+
 def test_evaluate_clean(tmp_path: Path) -> None:
     con = _con(tmp_path)
     assert audit.evaluate_breakers(con, CFG, NOW) is None
@@ -104,7 +132,8 @@ def test_learn(tmp_path: Path) -> None:
 if __name__ == "__main__":
     import tempfile
     test_pure_helpers()
-    for fn in (test_due_and_record, test_breakers, test_evaluate_clean, test_learn):
+    for fn in (test_due_and_record, test_breakers, test_injection_breaker_counts_gate_events_and_flagged_rows,
+               test_evaluate_clean, test_learn):
         with tempfile.TemporaryDirectory() as d:
             fn(Path(d))
     print("all auditor tests passed")
