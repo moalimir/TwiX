@@ -1,6 +1,6 @@
 ---
-name: Plan
-description: Produce an implementation plan without editing files
+name: plan
+description: Produce an implementation plan for a change without editing files
 ---
 
 Follow `AGENTS.md` and Ponytail. Inspect the relevant code, callers, tests,

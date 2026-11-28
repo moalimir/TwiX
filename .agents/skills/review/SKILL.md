@@ -1,6 +1,6 @@
 ---
-name: Review
-description: Review a change without editing
+name: review
+description: Review a change for correctness and invariants without editing
 ---
 
 Review only; do not edit. Read `AGENTS.md`, the change, and the affected callers.

@@ -1,5 +1,5 @@
 ---
-name: Ponytail
+name: ponytail
 description: Solve the task with the smallest complete, readable change
 ---
 

@@ -1,6 +1,6 @@
 ---
-name: Verify
-description: Final review and test of a change before it ships
+name: verify
+description: Final review plus test gate for a change before it ships
 ---
 
 Follow `AGENTS.md`. Review the change and affected callers, then run the narrowest

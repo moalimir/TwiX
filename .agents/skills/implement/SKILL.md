@@ -1,6 +1,6 @@
 ---
-name: Implement
-description: Make the smallest complete change
+name: implement
+description: Make the smallest complete change, with callers and a focused test
 ---
 
 Follow `AGENTS.md` and Ponytail. Trace affected callers, make the smallest complete,

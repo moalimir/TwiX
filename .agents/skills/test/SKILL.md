@@ -1,6 +1,6 @@
 ---
-name: Test
-description: Run focused offline verification
+name: test
+description: Run focused offline verification without editing
 ---
 
 Test only; do not edit. Read `AGENTS.md` and pick the smallest relevant scope.
