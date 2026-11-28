@@ -188,6 +188,15 @@ def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path
     assert asyncio.run(ingest.run_cycle(api, con, cfg, clock=lambda: NOW)) == (0, 0, None)
     assert api.reply_calls == [10, 11, 18, 11]
     assert con.execute("SELECT primary_follower_count FROM system_state").fetchone()[0] == 9000
+    api.count, api.lookup_error = 500, None
+    cfg["content"] = {"auto_warmup_likes": True}
+    asyncio.run(ingest.run_cycle(api, con, cfg, clock=lambda: NOW, enqueue_warmups=False))
+    assert con.execute("SELECT COUNT(*) FROM action_queue").fetchone()[0] == 0
+    for _ in range(2):
+        asyncio.run(ingest.run_cycle(api, con, cfg, clock=lambda: NOW))
+    assert [tuple(row) for row in con.execute(
+        "SELECT action_type, autonomy_tier, status, target_user_id FROM action_queue ORDER BY id"
+    )] == [("like", 1, "APPROVED", str(user_id)) for user_id in range(20, 25)]
     con.close()
 
 

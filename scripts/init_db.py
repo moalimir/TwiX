@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     followed_at           TEXT,
     followback_checked_at TEXT,
     followed_back         INTEGER,
-    last_posted_at        TEXT      -- latest observed original/reply, UTC
+    last_posted_at        TEXT,     -- latest observed original/reply, UTC
+    last_reply_tweet_id   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS action_queue (
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS execution_ledger (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     action_type       TEXT NOT NULL,
     target_tweet_id   TEXT,
+    target_user_id    TEXT,
     executed_tweet_id TEXT,
     account           TEXT,
     executed_at       TEXT DEFAULT (datetime('now'))
@@ -80,7 +82,29 @@ CREATE TABLE IF NOT EXISTS system_state (
     auto_release_enabled       INTEGER NOT NULL DEFAULT 0,      -- OFF on fresh install
     primary_follower_count     INTEGER,
     primary_follower_sampled_at TEXT,
+    away_automatic             INTEGER NOT NULL DEFAULT 0,
+    next_dispatch_at            TEXT,
+    last_evergreen_at            TEXT,
     updated_at                 TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS review_cards (
+    action_id    INTEGER NOT NULL REFERENCES action_queue(id),
+    chat_id      TEXT NOT NULL,
+    message_id   INTEGER,
+    delivered_at TEXT NOT NULL,
+    rendered     TEXT,
+    closed       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (action_id, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS warmup_responses (
+    user_id          TEXT NOT NULL REFERENCES candidates(user_id),
+    warmup_ledger_id INTEGER NOT NULL REFERENCES execution_ledger(id),
+    response_kind    TEXT NOT NULL CHECK (response_kind IN ('like','reply')),
+    evidence_id      TEXT NOT NULL,
+    recorded_at      TEXT NOT NULL,
+    PRIMARY KEY (user_id, warmup_ledger_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -119,10 +143,14 @@ PRAGMAS = (
     "PRAGMA synchronous=NORMAL;",
     "PRAGMA foreign_keys=ON;",
 )
-DISCOVERY_COLUMNS = {
+ADDITIONAL_COLUMNS = {
     "discovered_posts": {"author_follower_count": "INTEGER"},
-    "candidates": {"last_posted_at": "TEXT"},
-    "system_state": {"primary_follower_count": "INTEGER", "primary_follower_sampled_at": "TEXT"},
+    "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT"},
+    "execution_ledger": {"target_user_id": "TEXT"},
+    "system_state": {
+        "primary_follower_count": "INTEGER", "primary_follower_sampled_at": "TEXT",
+        "away_automatic": "INTEGER NOT NULL DEFAULT 0", "next_dispatch_at": "TEXT", "last_evergreen_at": "TEXT",
+    },
 }
 
 
@@ -134,7 +162,7 @@ def init(db_path: Path = DB_PATH) -> None:
             con.execute(p)
         con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")
-        for table, columns in DISCOVERY_COLUMNS.items():
+        for table, columns in ADDITIONAL_COLUMNS.items():
             existing = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
             for column, kind in columns.items():
                 if column not in existing:
@@ -161,14 +189,14 @@ def self_check(db_path: Path = DB_PATH) -> None:
         )}
         expected = {
             "discovered_posts", "candidates", "action_queue",
-            "execution_ledger", "system_state", "audit_log", "outcomes",
+            "execution_ledger", "system_state", "audit_log", "outcomes", "review_cards", "warmup_responses",
         }
         missing = expected - tables
         assert not missing, f"missing tables: {missing}"
 
         count = con.execute("SELECT COUNT(*) FROM system_state").fetchone()[0]
         assert count == 1, f"system_state has {count} rows, expected singleton 1"
-        for table, definitions in DISCOVERY_COLUMNS.items():
+        for table, definitions in ADDITIONAL_COLUMNS.items():
             required = definitions.keys()
             columns = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
             assert required <= columns, f"{table} missing columns: {required - columns}"

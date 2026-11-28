@@ -25,7 +25,8 @@ def _dispatch_tick(cfg: dict, executor, recover: bool) -> dict:
         con.execute("PRAGMA synchronous=FULL")
         if recover and scheduler.recover_execution(con):
             log.warning("Interrupted dispatch requires reconciliation")
-        return scheduler.dispatch_one(con, cfg, executor)
+        return scheduler.dispatch_one(con, cfg, executor, review_chat_id=bot.review_chat_id(),
+                                      require_delivery=True)
     finally:
         con.close()
 
@@ -38,23 +39,19 @@ async def scheduler_loop(cfg: dict) -> None:
         try:
             res = await asyncio.to_thread(_dispatch_tick, cfg, executor, recover)
             recover = False
-            if res.get("status") not in ("idle", "paused"):
+            if res.get("status") not in ("idle", "paused", "cooldown", "outside_waking_hours"):
                 log.info("tick: %s", res)
         except Exception:
             recover = True
             log.exception("dispatch failed")
-        if res.get("status") in ("executed", "dry_run"):
-            lo, hi = cfg["budgets"]["active"]["cooldown_minutes"]   # inter-action cooldown
-        else:
-            lo, hi = cfg["execution"]["scheduler_tick_minutes"]     # idle tick
+        lo, hi = cfg["execution"]["scheduler_tick_minutes"]
         await asyncio.sleep(random.uniform(lo, hi) * 60)
 
 
 async def notify_loop(app, cfg: dict) -> None:
-    seen: set = set()
     while True:
         try:
-            await bot.push_new_cards(app, cfg, seen)
+            await bot.push_new_cards(app, cfg)
         except Exception as e:
             log.exception("notify failed: %s", e)
         await asyncio.sleep(20)

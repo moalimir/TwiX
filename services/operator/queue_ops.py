@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timezone
+from hashlib import blake2s
 
 OPEN = ("PENDING_REVIEW", "HELD")
 
@@ -26,23 +27,30 @@ def parse_queue_time(value: str, *, require_offset: bool = False) -> datetime:
 
 def touch_human(con: sqlite3.Connection) -> None:
     con.execute(
-        "UPDATE system_state SET last_human_interaction_at=datetime('now'), "
-        "updated_at=datetime('now') WHERE id=1"
+        """UPDATE system_state SET last_human_interaction_at=datetime('now'), updated_at=datetime('now'),
+           mode=CASE WHEN mode='AWAY' AND away_automatic=1 THEN 'ACTIVE' ELSE mode END,
+           away_automatic=0 WHERE id=1"""
     )
     con.commit()
 
 
-def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None) -> bool:
+def draft_revision(content: str | None) -> str:
+    return blake2s((content or "").encode(), digest_size=8).hexdigest()
+
+
+def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None, *, revision: str | None = None) -> bool:
     with con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(
-            """SELECT expires_at, scheduled_for FROM action_queue
+            """SELECT expires_at, scheduled_for, content FROM action_queue
                WHERE id=? AND status IN ('PENDING_REVIEW','HELD') AND action_type!='thread'""",
             (qid,),
         ).fetchone()
         if row is None:
             return False
-        expiry, schedule = row
+        expiry, schedule, content = row
+        if revision is not None and draft_revision(content) != revision:
+            return False
         try:
             if expiry is not None and parse_queue_time(expiry) <= (now or datetime.now(timezone.utc)):
                 return False
@@ -65,14 +73,18 @@ def drop(con: sqlite3.Connection, qid: int) -> bool:
 
 def hold(con: sqlite3.Connection, qid: int) -> bool:
     cur = con.execute(
-        "UPDATE action_queue SET status='HELD' WHERE id=? AND status='PENDING_REVIEW'", (qid,))
+        "UPDATE action_queue SET status='HELD' WHERE id=? AND status IN ('PENDING_REVIEW','AUTO_RELEASED')", (qid,))
     con.commit()
     return cur.rowcount > 0
 
 
 def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
+    if not text.strip():
+        return False
     cur = con.execute(
-        "UPDATE action_queue SET content=? WHERE id=? AND status IN ('PENDING_REVIEW','HELD')",
+        """UPDATE action_queue SET content=?, autonomy_tier=3, auto_release_at=NULL, critic_score=NULL, algo_score=NULL,
+           status=CASE WHEN status='AUTO_RELEASED' THEN 'PENDING_REVIEW' ELSE status END
+           WHERE id=? AND content IS NOT NULL AND status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')""",
         (text, qid),
     )
     con.commit()
@@ -94,10 +106,10 @@ def enqueue_manual(con: sqlite3.Connection, text: str, action_type: str = "post"
     return cur.lastrowid
 
 
-def list_pending(con: sqlite3.Connection, limit: int = 20) -> list[dict]:
+def list_pending(con: sqlite3.Connection, limit: int = 20, *, after: int = 0) -> list[dict]:
     rows = con.execute(
-        "SELECT * FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD') ORDER BY id LIMIT ?",
-        (limit,),
+        "SELECT * FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED') AND id>? ORDER BY id LIMIT ?",
+        (after, limit),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -106,10 +118,100 @@ def set_mode(con: sqlite3.Connection, mode: str) -> bool:
     assert mode in ("ACTIVE", "AWAY", "PAUSED"), f"bad mode: {mode}"
     with con:
         cur = con.execute(
-            """UPDATE system_state SET mode=?, updated_at=datetime('now') WHERE id=1
+            """UPDATE system_state SET mode=?, away_automatic=0, updated_at=datetime('now') WHERE id=1
                AND (?='PAUSED' OR (mode!='PAUSED' AND NOT EXISTS (
                  SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN')
                )))""",
             (mode, mode),
         )
     return cur.rowcount == 1
+
+
+def enqueue_reaction(con, action: str, tweet_id: str, user_id: str | None = None,
+                     expires_at: str | None = None) -> int | None:
+    if action not in ("like", "bookmark"):
+        raise ValueError("invalid reaction")
+    inserted = con.execute(
+        """INSERT OR IGNORE INTO action_queue
+           (action_type, target_tweet_id, target_user_id, autonomy_tier, status, source, strategy, expires_at)
+           VALUES (?, ?, ?, 1, 'APPROVED', ?, ?, ?)""",
+        (action, tweet_id, user_id, "discovered" if expires_at else "manual",
+         "warm_then_follow" if action == "like" else None, expires_at),
+    )
+    return inserted.lastrowid if inserted.rowcount else None
+
+
+def known_author(con, tweet_id: str) -> str | None:
+    row = con.execute(
+        """SELECT author_id FROM discovered_posts WHERE tweet_id=?
+           UNION ALL SELECT user_id FROM candidates WHERE last_reply_tweet_id=? LIMIT 1""",
+        (tweet_id, tweet_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def record_response(con, user_id: str, kind: str, evidence_id: str) -> bool:
+    if kind not in ("like", "reply"):
+        return False
+    with con:
+        cur = con.execute(
+            """INSERT OR IGNORE INTO warmup_responses
+               (user_id, warmup_ledger_id, response_kind, evidence_id, recorded_at)
+               SELECT c.user_id, l.id, ?, ?, datetime('now')
+               FROM candidates c JOIN execution_ledger l ON l.target_user_id=c.user_id
+               WHERE c.user_id=? AND l.action_type IN ('like','reply')
+               AND (?!='reply' OR (?!=l.target_tweet_id AND ? IS NOT l.executed_tweet_id))
+               ORDER BY l.executed_at DESC, l.id DESC LIMIT 1""",
+            (kind, evidence_id, user_id, kind, evidence_id, evidence_id),
+        )
+    return cur.rowcount == 1
+
+
+def relationship_ready(con, action: str, user_id: str | None) -> bool:
+    if action == "unfollow":
+        return con.execute(
+            """SELECT 1 FROM candidates WHERE user_id=? AND followed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM execution_ledger
+                               WHERE action_type='unfollow' AND target_user_id=?)""",
+            (user_id, user_id),
+        ).fetchone() is not None
+    return con.execute(
+        """SELECT 1 FROM candidates c JOIN warmup_responses r ON r.user_id=c.user_id
+           JOIN execution_ledger l ON l.id=r.warmup_ledger_id AND l.target_user_id=c.user_id
+           WHERE c.user_id=? AND c.fit_score>0 AND c.followed_at IS NULL
+             AND l.action_type IN ('like','reply') AND r.recorded_at>=l.executed_at""",
+        (user_id,),
+    ).fetchone() is not None
+
+
+def enqueue_relationship(con, action: str, user_id: str) -> int | None:
+    if action not in ("follow", "unfollow"):
+        raise ValueError("invalid relationship action")
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if not relationship_ready(con, action, user_id):
+            return None
+        cur = con.execute(
+            """INSERT INTO action_queue (action_type, target_user_id, autonomy_tier, source, strategy)
+               SELECT ?, ?, 3, 'manual', ?
+               WHERE NOT EXISTS (SELECT 1 FROM action_queue WHERE action_type=? AND target_user_id=?
+                   AND status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED',
+                                  'EXECUTING','EXECUTION_UNKNOWN','EXECUTED'))""",
+            (action, user_id, "warm_then_follow" if action == "follow" else None, action, user_id),
+        )
+    return cur.lastrowid if cur.rowcount else None
+
+
+def propose_due_unfollow(con, now: datetime) -> None:
+    con.execute(
+        """INSERT INTO action_queue (action_type, target_user_id, autonomy_tier, source)
+           SELECT 'unfollow', c.user_id, 3, 'discovered' FROM candidates c
+           WHERE c.followed_back=0 AND datetime(c.followback_checked_at)>=datetime(c.followed_at, '+14 days')
+             AND datetime(c.followback_checked_at)<=datetime(?)
+             AND NOT EXISTS (SELECT 1 FROM action_queue q WHERE q.action_type='unfollow'
+                             AND (q.target_user_id=c.user_id OR q.status IN ('PENDING_REVIEW','HELD','APPROVED')))
+             AND NOT EXISTS (SELECT 1 FROM execution_ledger l
+                             WHERE l.action_type='unfollow' AND l.target_user_id=c.user_id)
+           ORDER BY c.followed_at, c.user_id LIMIT 1""",
+        (now.isoformat(),),
+    )

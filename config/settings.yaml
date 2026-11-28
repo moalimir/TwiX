@@ -7,6 +7,7 @@ mode:
   # which init_db.py seeds to 0 (OFF). Keep OFF until quality + visibility are proven.
   auto_release_enabled: false
   waking_hours: [8, 23]        # local hours the scheduler may execute writes
+  timezone: null              # IANA zone, or system local time when null
   away_after_hours: 24         # idle hours before switching to AWAY
 
 discovery:
@@ -53,10 +54,14 @@ budgets:
   active:
     writes_per_day: 12         # posts/quotes/replies — hard ceiling
     follows_per_day: 20
+    warmups_per_day: 4         # likes and research bookmarks combined
+    unfollows_per_day: 1
     cooldown_minutes: [3, 12]  # randomized
   away:
     writes_per_day: 6
     follows_per_day: 0
+    warmups_per_day: 2
+    unfollows_per_day: 0
     cooldown_minutes: [8, 20]
 
 veto_windows:
@@ -75,8 +80,14 @@ execution:
     timeout: 120
 
 content:                           # Telegram-submitted / scheduled originals
-  evergreen_buffer_min: 5          # keep >= N pre-approved originals queued for dead windows
-  warmup_require_response: true    # triggered warm-up: wait for target's like/reply before follow
+  evergreen_buffer_min: 5          # stock target shown in /status
+  evergreen_interval_minutes: 120  # minimum spacing between evergreen originals
+  auto_warmup_likes: false         # optional discovery proposals, one per eligible candidate
+  tier1_live_enabled: false       # Tier 1 works in dry-run and needs separate live opt-in
+
+telegram:
+  morning_digest: false
+  digest_hour: 8                   # local time to deliver overnight drafts
 
 learning:
   outcome_samples_minutes: [60, 1440]  # sample executed actions at ~1h and ~24h into outcomes

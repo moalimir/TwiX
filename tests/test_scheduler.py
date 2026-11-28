@@ -19,8 +19,10 @@ from services.operator.executor import make_executor
 from services.operator.scheduler import LEDGER_FMT
 
 CFG = {
-    "budgets": {"active": {"writes_per_day": 12, "follows_per_day": 20, "cooldown_minutes": [3, 12]},
-                "away": {"writes_per_day": 6, "follows_per_day": 0, "cooldown_minutes": [8, 20]}},
+    "budgets": {"active": {"writes_per_day": 12, "follows_per_day": 20, "warmups_per_day": 1,
+                          "unfollows_per_day": 1, "cooldown_minutes": [0, 0]},
+                "away": {"writes_per_day": 6, "follows_per_day": 0, "warmups_per_day": 1,
+                         "cooldown_minutes": [0, 0]}},
     "execution": {"dry_run": True, "scheduler_tick_minutes": [3, 5], "xactions": {}},
 }
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -87,7 +89,9 @@ def test_caps(tmp_path: Path):
     _ledger(con, "quote", 60)
     assert scheduler.caps_ok(con, "post", NOW, CFG, away=False) is False   # 12 writes, cap hit
     assert scheduler.caps_ok(con, "follow", NOW, CFG, away=False) is True  # separate budget
-    assert scheduler.caps_ok(con, "like", NOW, CFG, away=False) is True    # uncapped
+    assert scheduler.caps_ok(con, "like", NOW, CFG, away=False) is True
+    _ledger(con, "like", 60)
+    assert not scheduler.caps_ok(con, "bookmark", NOW, CFG, away=False)
 
 
 def test_auto_release_rechecks_away_threshold_and_switch(tmp_path: Path):

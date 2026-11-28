@@ -78,11 +78,7 @@ def lint(text: str, action_type: str, cfg: dict) -> list[str]:
     return flags
 
 
-def injection_flags(text: str, row: dict) -> bool:
-    return _echoes_instructions(text, _thread_texts(row))
-
-
-def _echoes_instructions(text: str, source: list[str]) -> bool:
+def injection_flags(text: str, source: list[str]) -> bool:
     src = " ".join(source).lower()
     draft = text.lower()
     return (any(t in src and t in draft for t in _INJECTION_TRIGGERS)
@@ -122,7 +118,7 @@ def _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) -> lis
     assessments = []
     for draft in candidates:
         flags = [flag for part in draft.parts for flag in lint(part, draft.action_type, cfg)]
-        if any(_echoes_instructions(part, source) for part in draft.parts):
+        if any(injection_flags(part, source) for part in draft.parts):
             flags.append("injection")
         assessments.append(Assessment(draft, list(dict.fromkeys(flags))))
 

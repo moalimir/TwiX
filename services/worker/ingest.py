@@ -9,8 +9,10 @@ import json
 import logging
 import sqlite3
 from asyncio import TimeoutError as AsyncTimeoutError
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from services.operator.queue_ops import enqueue_reaction
 
 log = logging.getLogger("twix.worker.ingest")
 
@@ -56,6 +58,7 @@ def fit_score(followers: int, ff_ratio: float, reciprocity: int,
 
 def normalize_candidate(u, reciprocity: int, cfg: dict, *,
                         last_posted_at: datetime | None = None,
+                        last_reply_tweet_id: str | None = None,
                         band: tuple[int, int] | None = None) -> dict:
     followers = u.followersCount or 0
     following = u.friendsCount or 0
@@ -73,6 +76,7 @@ def normalize_candidate(u, reciprocity: int, cfg: dict, *,
         "warmup_status": "none",
         "last_posted_at": (_utc(last_posted_at).isoformat(timespec="microseconds")
                            if last_posted_at is not None else None),
+        "last_reply_tweet_id": last_reply_tweet_id,
     }
 
 
@@ -98,9 +102,9 @@ def upsert_candidate(con: sqlite3.Connection, row: dict) -> None:
     con.execute(
         """INSERT INTO candidates
              (user_id, handle, follower_count, following_count, ff_ratio,
-              reciprocity_signal, fit_score, warmup_status, last_posted_at)
+              reciprocity_signal, fit_score, warmup_status, last_posted_at, last_reply_tweet_id)
            VALUES (:user_id, :handle, :follower_count, :following_count, :ff_ratio,
-                   :reciprocity_signal, :fit_score, :warmup_status, :last_posted_at)
+                   :reciprocity_signal, :fit_score, :warmup_status, :last_posted_at, :last_reply_tweet_id)
            ON CONFLICT(user_id) DO UPDATE SET
              handle=excluded.handle,
              follower_count=excluded.follower_count,
@@ -108,6 +112,10 @@ def upsert_candidate(con: sqlite3.Connection, row: dict) -> None:
              ff_ratio=excluded.ff_ratio,
              reciprocity_signal=excluded.reciprocity_signal,
              fit_score=excluded.fit_score,
+             last_reply_tweet_id=CASE WHEN candidates.last_posted_at IS NULL
+                                      OR excluded.last_posted_at>=candidates.last_posted_at
+                                      THEN COALESCE(excluded.last_reply_tweet_id, candidates.last_reply_tweet_id)
+                                      ELSE candidates.last_reply_tweet_id END,
              last_posted_at=CASE WHEN candidates.last_posted_at IS NULL
                                 OR excluded.last_posted_at > candidates.last_posted_at
                                  THEN excluded.last_posted_at ELSE candidates.last_posted_at END""",
@@ -188,24 +196,34 @@ def _rescore_candidates(con, cfg, band) -> None:
             con.executemany("UPDATE candidates SET fit_score=? WHERE user_id=?", changes)
 
 
-async def enrich_context(api, con, parent, post, cfg, band) -> int:
+async def enrich_context(api, con, parent, post, cfg, band, *, enqueue_warmups=True) -> int:
     n = cfg["discovery"].get("context_reply_count", 5)
     replies = [reply async for reply in api.tweet_replies(parent.id, limit=n)]
     top = [{"id": r.id_str, "handle": r.user.username, "text": r.rawContent} for r in replies[:n]]
     post["top_replies"] = json.dumps(top)
     reciprocity = int(post["author_follower_count"] < SMALL_ACCOUNT)
     candidates = [
-        normalize_candidate(r.user, reciprocity, cfg, last_posted_at=r.date, band=band)
+        normalize_candidate(r.user, reciprocity, cfg, last_posted_at=r.date, last_reply_tweet_id=r.id_str, band=band)
         for r in replies[:n]
     ]
     with con:
         upsert_post(con, post)
         for candidate in candidates:
             upsert_candidate(con, candidate)
+            if enqueue_warmups and cfg.get("content", {}).get("auto_warmup_likes") and candidate["fit_score"] > 0:
+                queued = con.execute(
+                    "SELECT 1 FROM action_queue WHERE action_type='like' AND target_user_id=? "
+                    "AND status NOT IN ('EXPIRED','REJECTED','FAILED') LIMIT 1", (candidate["user_id"],),
+                ).fetchone()
+                if not queued:
+                    expiry = _utc(parent.date) + timedelta(minutes=cfg["discovery"]["max_post_age_minutes"])
+                    enqueue_reaction(con, "like", candidate["last_reply_tweet_id"], candidate["user_id"],
+                                     expiry.isoformat())
     return len(candidates)
 
 
-async def run_cycle(api, con, cfg, *, clock=lambda: datetime.now(timezone.utc)) -> tuple[int, int, tuple[int, int] | None]:
+async def run_cycle(api, con, cfg, *, clock=lambda: datetime.now(timezone.utc),
+                    enqueue_warmups=True) -> tuple[int, int, tuple[int, int] | None]:
     """Collect posts and return counts of enrichments and candidates with the current target band."""
     discovery = cfg["discovery"]
     handle = discovery.get("primary_handle")
@@ -227,7 +245,7 @@ async def run_cycle(api, con, cfg, *, clock=lambda: datetime.now(timezone.utc)) 
                     or post["velocity"] < discovery.get("min_velocity", 0.1)):
                 raw_posts.append(post)
                 continue
-            n_candidates += await enrich_context(api, con, parent, post, cfg, band)
+            n_candidates += await enrich_context(api, con, parent, post, cfg, band, enqueue_warmups=enqueue_warmups)
             n_posts += 1
     finally:
         if raw_posts:

@@ -90,33 +90,35 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 - **Ideation** sends operator seeds through the same gate without a discovery parent. Original posts and threads both enter Tier 3 review. The operator can approve a single post for dispatch. Threads stay in review since publication would require multiple independently accounted writes.
 
 ### 3.3 Operator — control bot (Telegram)
-- Pushes a draft card per pending item: content, parent link, scores, flags, and (Tier 2) a countdown. Inline: **Approve Now / Edit / Hold / Drop**.
+- Sends draft cards with content, target links, scores, and a Tier 2 countdown. SQLite stores the Telegram receipt after delivery so failed sends are retried and restarts retain confirmed deliveries. A send interrupted before receipt persistence can produce a duplicate card for the same action. Inline edits hold the item and clear timed release. Approval buttons are tied to the content revision shown on the card.
 - Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta).
 - `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
 - If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
-- Optional **morning digest:** batch the overnight queue into one message instead of N separate cards.
-- Inactivity detector: 24h with no human action → AWAY (caps −40–50%, auto-release threshold 9.0, follows paused).
-- Every interaction stamps `system_state.last_human_interaction_at`.
+- The optional morning digest batches overnight manual-review items. Use `/queue <id>` to open a card from the digest. Timed veto items receive individual cards.
+- After 24 hours without operator activity, ACTIVE switches to AWAY. Lower caps and a stricter critic threshold apply, and follows pause. Operator activity reverses automatic AWAY. Manual AWAY changes through `/mode`.
+- Authorized commands and taps update `system_state.last_human_interaction_at`. `/status` includes remaining rolling caps, queue depth, evergreen stock, the last audit, and any breaker or unresolved action.
 
 ### 3.4 Operator — scheduler / dispatcher (sole write authority)
-Wakes on jittered 3–5 min intervals during configured waking hours. Each tick, in order:
+Polls on jittered 3–5 minute intervals. Claims occur within configured local waking hours. Each tick proceeds in order.
 1. Read `system_state`; if `PAUSED`, exit immediately.
 2. Mark overdue `PENDING_REVIEW`, `HELD`, `APPROVED`, and `AUTO_RELEASED` actions as `EXPIRED` when `expires_at` is reached (55 min from parent for replies).
-3. Promote eligible Tier 2 items past `auto_release_at` to `AUTO_RELEASED` (only if auto-release is enabled and `injection_flag` is clear).
-4. Compute rolling 24h usage from `execution_ledger`; stop if a cap is hit.
+3. Check waking hours and the durable cooldown. Promote an eligible Tier 2 item only when auto-release is enabled, the stricter AWAY threshold is met when applicable, the injection flag is clear, and its veto window has elapsed since confirmed card delivery.
+4. Compute rolling 24-hour usage from `execution_ledger` for content writes, follows, combined likes and bookmarks, and unfollows. Skip a capped bucket when another can dispatch.
 5. Claim **at most one** ready action (`APPROVED` or `AUTO_RELEASED`) as `EXECUTING`. Check mode, timestamps, and caps and commit the claim in one SQLite write transaction.
 6. Invoke XActions outside the transaction. While the call is in flight, a second scheduler tick skips dispatch. Pause and kill-switch commands can update the mode while the scheduler waits. The next tick observes the pause.
 7. On confirmed success, append to `execution_ledger` and mark the row `EXECUTED` in one transaction. A definite pre-send failure marks it `FAILED` and pauses execution. An unknown outcome, including an `EXECUTING` row left over when the sole operator process restarts, moves to `EXECUTION_UNKNOWN` and pauses for reconciliation.
-8. Enforce a randomized 3–12 min cooldown before the next executable tick.
+8. Persist the mode-specific randomized cooldown with the confirmed or dry-run result so a restart preserves pacing.
 
-Also honored each tick: items are not popped before their `scheduled_for`; the evergreen buffer (`source=manual`, no `scheduled_for`) is dripped during low-discovery windows; original content prefers golden-hour timing; and in **dry-run** the action is logged to `audit_log` (`kind=dry_run`) instead of executed — the day-0 default.
+The scheduler honors `scheduled_for`. Evergreen originals are unscheduled manual posts. They fill quiet windows after ready discovery actions, with a configurable minimum spacing. Unscheduled originals prefer the best waking hour from historical one-hour post outcomes when engagement data is available. `DRY_RUN` is terminal and produces an audit record without spending ledger capacity.
+
+Tier 1 likes and bookmarks share a cap. Discovery warm-up proposals and Tier 1 live dispatch have separate opt-ins. A follow requires an operator-recorded response attached to a confirmed warm-up ledger entry for the same candidate. Periodic unfollow proposals require a recorded negative follow-back check after 14 days, and every unfollow requires human approval.
 
 Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `outcomes` (arms tagged in `action_queue.strategy`) shifts daily budget toward the winning play within the hard caps; the reply:post mix (~70/30 baseline) and freshness window adapt the same way. The portfolio of plays — early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow — competes, and the bandit grows what converts for this account and niche.
 
 ### 3.5 XActions worker (Node.js)
 Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
 
-The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the ID of the newly published content. For an action that creates no tweet, return `{"ok":true}`. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` for its SQLite connection so the claim is durable before the adapter starts.
+The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the newly published ID. For an action that creates no tweet, return `{"ok":true}`. The `{target}` placeholder passes the user ID for follow or unfollow and the tweet ID for other targeted actions. Adapters can also use `{target_user_id}` and `{target_tweet_id}` explicitly. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` so the claim is durable before the adapter starts.
 
 ### 3.6 Auditor (timer)
 - **Visibility check (2×/day):** a burner fetches the parent threads of the two most recent replies; absent or spam-folded → breaker.

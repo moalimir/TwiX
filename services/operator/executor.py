@@ -33,7 +33,7 @@ def dry_run_execute(row: dict, cfg: dict, con) -> dict:
     con.execute(
         "INSERT INTO audit_log (kind, tweet_id, result) VALUES ('dry_run', ?, ?)",
         (row.get("target_tweet_id"),
-         json.dumps({"action": row["action_type"], "content": row.get("content")})),
+         json.dumps({"action": row["action_type"], "user_id": row.get("target_user_id"), "content": row.get("content")})),
     )
     log.info("DRY-RUN %s -> %r", row["action_type"], (row.get("content") or "")[:80])
     return {"dry_run": True}
@@ -60,10 +60,14 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
         return {"error": "xactions_not_configured"}
     if not isinstance(template, list):
         return {"error": "xactions_invalid_command"}
+    user_id, tweet_id = row.get("target_user_id"), row.get("target_tweet_id")
+    if row["action_type"] in ("follow", "unfollow") and (not user_id or confirmed_tweet_id(user_id) != user_id):
+        return {"error": "xactions_invalid_target"}
     try:
         cmd = [str(p).format(action=row["action_type"],
                              content=row.get("content") or "",
-                             target=row.get("target_tweet_id") or "") for p in template]
+                             target=(user_id if row["action_type"] in ("follow", "unfollow") else tweet_id) or "",
+                             target_user_id=user_id or "", target_tweet_id=tweet_id or "") for p in template]
     except (ValueError, KeyError, IndexError, AttributeError):
         return {"error": "xactions_invalid_command"}
     try:

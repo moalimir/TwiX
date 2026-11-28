@@ -78,6 +78,36 @@ critic's discard and Tier 2 thresholds. The [offline ranker](vendor/x-algorithm/
 uses pinned upstream weights with TwiX's engagement estimates. The production
 checkpoint and viewer-history inputs are unavailable.
 
+## Phase 3 Telegram dry run
+
+Run the idempotent schema upgrade with `python scripts/init_db.py` before
+starting an existing installation. Configure the Telegram bot token and numeric
+chat ID in your local environment, then start `python -m services.operator.main`.
+Keep `execution.dry_run: true` and the database auto-release switch off.
+
+- Queue a draft with `/post`, then use its card to edit, hold, approve, or drop it.
+  Edit holds the draft while you type and requires approval of the replacement.
+  Use `/queue <id>` to reopen a card, or `/queue after <id>` to browse further.
+- Use `/status` to see the current caps, last audit, and evergreen stock.
+  Waking hours and the optional morning digest use `mode.timezone` or the
+  machine's local time. Set `telegram.morning_digest: true` to receive overnight
+  drafts together.
+- With `execution.golden_hour: true`, an unscheduled original may wait until
+  the next preferred local hour, including the next day. `/schedule` sets an
+  explicit time that takes precedence over that preference within waking hours.
+- `/like <tweet_id>` and `/bookmark <tweet_id>` queue capped Tier 1 actions.
+  After a confirmed warm-up, record the target's verified like or reply with
+  `/response <user_id> like|reply <evidence_tweet_id>`. Then `/follow <user_id>`
+  can queue a review card. `/unfollow <user_id>` also requires approval.
+  Discovery can propose warm-up likes with `content.auto_warmup_likes`.
+  Tier 1 live dispatch has a separate opt-in.
+- Use `/killswitch` to pause, then confirm the scheduler skips the next action.
+  After `/resume`, an approved action inside its eligible window ends in
+  `DRY_RUN` and has an audit entry. No dry run spends ledger capacity.
+
+Run `python -B tests/test_phase3.py` for the simulated Telegram review flow and
+`python -B tests/test_executor.py` for the CLI confirmation contract.
+
 ## Status
 
 The worker implements discovery, drafting, and the quality gate. The operator

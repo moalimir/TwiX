@@ -26,7 +26,7 @@ async def run(once: bool = False, discovery_only: bool = False) -> None:
             if mode(con) == "PAUSED":
                 log.info("PAUSED — skipping ingestion cycle")
             else:
-                n_posts, n_cand, band = await ingest.run_cycle(api, con, cfg)
+                n_posts, n_cand, band = await ingest.run_cycle(api, con, cfg, enqueue_warmups=not discovery_only)
                 n_drafts = 0
                 if not discovery_only and band is not None:
                     n_drafts = gate.process_new(con, cfg, follower_band=band)
