@@ -47,6 +47,7 @@ def test_pure_helpers() -> None:
     assert audit.reach_decayed([1, 0, 0, 0], 3) is True
     assert audit.reach_decayed([1, 1, 0], 3) is False
     assert audit.reach_decayed([0, 0], 3) is False          # not enough samples
+    assert audit.reach_decayed([0, None, 0], 3) is False
 
 
 def test_due_and_record(tmp_path: Path) -> None:
@@ -109,12 +110,24 @@ def test_evaluate_clean(tmp_path: Path) -> None:
     assert audit.evaluate_breakers(con, CFG, NOW) is None
 
 
+def test_repeat_duplicate_breaker(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    for offset in (1, 2, 25):
+        audit.record_audit(con, "gate_rejection", '[{"flags":["dup_self"]}]', NOW - timedelta(hours=offset))
+    assert audit.evaluate_breakers(con, CFG, NOW) is None
+    audit.record_audit(con, "gate_rejection", '[{"flags":["dup_thread"]}]', NOW)
+    assert audit.evaluate_breakers(con, CFG, NOW) == "duplicate_spike"
+    con.close()
+
+
 def test_learn(tmp_path: Path) -> None:
     con = _con(tmp_path)
     con.execute("INSERT INTO action_queue (action_type, autonomy_tier, content, strategy, executed_tweet_id, status) "
                 "VALUES ('reply',3,'winning take','a','t1','EXECUTED')")
     con.execute("INSERT INTO action_queue (action_type, autonomy_tier, content, strategy, executed_tweet_id, status) "
-                "VALUES ('reply',3,'weak take','b','t2','EXECUTED')")
+                "VALUES ('quote',3,'weak take','b','t2','EXECUTED')")
+    _led(con, "t1", "reply", 1500)
+    _led(con, "t2", "quote", 1500)
     con.execute("INSERT INTO outcomes (executed_tweet_id, action_type, likes, replies, reposts, sample_stage) "
                 "VALUES ('t1','reply',10,2,1,'24h')")
     con.execute("INSERT INTO outcomes (executed_tweet_id, action_type, likes, replies, reposts, sample_stage) "
@@ -122,18 +135,21 @@ def test_learn(tmp_path: Path) -> None:
     con.commit()
     assert learn.top_performers(con)[0] == "winning take"
     scores = learn.strategy_scores(con)
-    assert scores["a"] > scores["b"]
+    assert scores["early_reply_mid_tier"] > scores["quote_amplify"]
     w = learn.allocate({"a": 5, "b": 1}, ["a", "b"], 0.2)
     assert w["a"] == 0.9 and w["b"] == 0.1                   # best gets 1-explore + share
-    n = learn.refresh_persona(con, CFG, path=tmp_path / "persona_learned.md")
-    assert n == 2 and (tmp_path / "persona_learned.md").read_text().count(">") == 2
+    path = tmp_path / "persona_learned.md"
+    assert learn.refresh_persona(con, CFG, path=path, now=NOW) == 1
+    assert "winning take" in path.read_text() and "weak take" not in path.read_text()
+    assert learn.refresh_persona(con, CFG, path=path, now=NOW + timedelta(days=6)) == 0
+    assert learn.refresh_persona(con, CFG, path=path, now=NOW + timedelta(days=7)) == 1
 
 
 if __name__ == "__main__":
     import tempfile
     test_pure_helpers()
     for fn in (test_due_and_record, test_breakers, test_injection_breaker_counts_gate_events_and_flagged_rows,
-               test_evaluate_clean, test_learn):
+               test_evaluate_clean, test_repeat_duplicate_breaker, test_learn):
         with tempfile.TemporaryDirectory() as d:
             fn(Path(d))
     print("all auditor tests passed")

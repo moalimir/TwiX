@@ -260,14 +260,27 @@ def test_queue_ops(tmp_path: Path):
 def test_stats(tmp_path: Path):
     con = _con(tmp_path)
     _ledger(con, "reply", 60); _ledger(con, "follow", 60)
-    con.execute("INSERT INTO candidates (user_id, followback_checked_at, followed_back) VALUES ('1', datetime('now'), 1)")
-    con.execute("INSERT INTO candidates (user_id, followback_checked_at, followed_back) VALUES ('2', datetime('now'), 0)")
-    con.execute("INSERT INTO outcomes (executed_tweet_id, likes, replies, reposts) VALUES ('a', 3, 0, 0)")
-    con.execute("INSERT INTO outcomes (executed_tweet_id, likes, replies, reposts) VALUES ('b', 0, 0, 0)")
+    stamp = NOW.strftime(LEDGER_FMT)
+    mature = (NOW - timedelta(days=15)).strftime(LEDGER_FMT)
+    for uid, followed_back in (("1", 1), ("2", 0)):
+        con.execute("INSERT INTO candidates (user_id,followed_at,followback_checked_at,followed_back) VALUES (?,?,?,?)",
+                    (uid, mature, stamp, followed_back))
+        con.execute("INSERT INTO execution_ledger (action_type,target_user_id,executed_at) VALUES ('follow',?,?)",
+                    (uid, mature))
+    for tid, action, engagement in (("a", "reply", 3), ("b", "reply", 0), ("c", "post", 9)):
+        con.execute("INSERT INTO execution_ledger (action_type,executed_tweet_id,executed_at) VALUES (?,?,?)",
+                    (action, tid, mature))
+        con.execute("INSERT INTO outcomes (executed_tweet_id,likes,replies,reposts,sample_stage,sampled_at) "
+                    "VALUES (?,?,0,0,'24h',?)", (tid, engagement, stamp))
+    con.execute("INSERT INTO outcomes (executed_tweet_id,likes,replies,reposts,sample_stage,sampled_at) "
+                "VALUES ('b',2,0,0,'1h',?)", (stamp,))
+    con.executemany("INSERT INTO follower_snapshots VALUES (?,?,?)",
+                    [("7", mature, 100), ("7", stamp, 110), ("99", mature, 820)])
     con.commit()
     s = stats.compute(con, NOW)
     assert s["writes_24h"] == 1 and s["follows_24h"] == 1
     assert s["followback_pct"] == 50.0 and s["engagement_rate_pct"] == 50.0
+    assert s["replies_sampled"] == 2 and s["followback_checked"] == 2 and s["follower_delta"] == 10
 
 
 if __name__ == "__main__":

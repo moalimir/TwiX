@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS outcomes (
     sampled_at         TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS follower_snapshots (
+    primary_user_id TEXT NOT NULL,
+    sampled_at      TEXT NOT NULL,
+    follower_count  INTEGER NOT NULL CHECK (follower_count>=0),
+    PRIMARY KEY (primary_user_id, sampled_at)
+);
+
+CREATE TABLE IF NOT EXISTS breaker_alerts (
+    event_id INTEGER NOT NULL REFERENCES audit_log(id),
+    chat_id  TEXT NOT NULL,
+    PRIMARY KEY (event_id, chat_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_queue_status   ON action_queue(status);
 CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_release_at);
 CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
@@ -135,6 +148,7 @@ CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
 CREATE INDEX IF NOT EXISTS idx_queue_sched    ON action_queue(status, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_queue_strategy ON action_queue(strategy);
 CREATE INDEX IF NOT EXISTS idx_outcomes_tweet ON outcomes(executed_tweet_id);
+CREATE INDEX IF NOT EXISTS idx_audit_kind_time ON audit_log(kind, sampled_at);
 """
 
 PRAGMAS = (
@@ -190,6 +204,7 @@ def self_check(db_path: Path = DB_PATH) -> None:
         expected = {
             "discovered_posts", "candidates", "action_queue",
             "execution_ledger", "system_state", "audit_log", "outcomes", "review_cards", "warmup_responses",
+            "follower_snapshots", "breaker_alerts",
         }
         missing = expected - tables
         assert not missing, f"missing tables: {missing}"

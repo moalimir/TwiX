@@ -176,10 +176,15 @@ def _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) -> lis
     return assessments
 
 
-def _winner(assessments: list[Assessment]) -> Assessment | None:
+def _winner(assessments: list[Assessment], cfg: dict, policy: learn.GrowthPolicy | None) -> Assessment | None:
     eligible = [assessment for assessment in assessments if not assessment.flags]
     if not eligible:
         return None
+    if policy is not None:
+        plays = [learn.strategy_for(result.draft.action_type, result.draft.parts[0]) for result in eligible]
+        preferred = learn.preferred_play(policy, cfg, set(plays))
+        if preferred:
+            eligible = [result for result, play in zip(eligible, plays) if play == preferred]
     ranked = all(result.algo_score is not None for result in eligible)
     return max(eligible, key=lambda result: (
         result.algo_score if ranked else result.critic_score or 0.0,
@@ -225,9 +230,8 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
             away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
             tier = tier_for(result.critic_score, cfg, away)
             auto, expiry = windows(action, row, now or datetime.now(timezone.utc), cfg)
-        strategy = (learn.pick_strategy(con, cfg) if source == "discovered"
-                    else "thread" if action == "thread" else "ideation")
         content = "\n\n".join(result.draft.parts) if result else None
+        strategy = learn.strategy_for(action, content) if result else None
         cur = con.execute(
             """INSERT INTO action_queue
                (action_type, target_tweet_id, target_user_id, content, autonomy_tier, critic_score,
@@ -272,19 +276,22 @@ def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | No
     return [dict(r) for r in rows]
 
 
-def _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn) -> int | None:
+def _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy) -> int | None:
     candidates = draft_fn(row, cfg)
     recent = _recent(con) if candidates else []
     assessments = _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) if candidates else []
-    result = _winner(assessments)
+    result = _winner(assessments, cfg, policy)
     return _write_decision(con, row, assessments, result, recent, now, cfg)
 
 
 def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
                 draft_fn=drafter.draft, critic_fn=critic.score, *,
                 follower_band: tuple[int, int] | None = None,
-                embed_fn=embed, screen_fn=critic.screen) -> int:
+                embed_fn=embed, screen_fn=critic.screen, policy: learn.GrowthPolicy | None = None) -> int:
     """Assess fresh discovered posts and queue at most one eligible draft per target."""
+    policy = policy or learn.growth_policy(con, cfg)
+    if policy is not None:
+        cfg = {**cfg, "discovery": {**cfg["discovery"], "max_post_age_minutes": policy.max_age_minutes}}
     min_score = cfg.get("llm", {}).get("min_post_score", 0.35)
     min_velocity = cfg["discovery"].get("min_velocity", 0.1)
     enqueued = 0
@@ -293,7 +300,7 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
         score = score_post(row, cfg, tick)
         if not score or score < min_score:
             continue
-        qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn)
+        qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy)
         enqueued += qid is not None
     return enqueued
 
@@ -303,4 +310,4 @@ def process_seed(con: sqlite3.Connection, seed: str, cfg: dict, *,
                  critic_fn=critic.score) -> int | None:
     """Apply the same gate to originals without assigning an X target."""
     return _process(con, {"text": seed, "source": "ideation"}, llm.local_seed_config(cfg), None,
-                    draft_fn, embed_fn, screen_fn, critic_fn)
+                    draft_fn, embed_fn, screen_fn, critic_fn, learn.growth_policy(con, cfg))

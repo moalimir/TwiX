@@ -73,7 +73,8 @@ async def cmd_status(update, context):
         depth = con.execute(
             "SELECT COUNT(*) FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')").fetchone()[0]
         audit = con.execute(
-            """SELECT kind, result, sampled_at FROM audit_log WHERE kind IN ('visibility','reach')
+            """SELECT kind, CASE WHEN kind='reach' THEN 'decay detected' ELSE result END, sampled_at
+               FROM audit_log WHERE kind IN ('visibility','reach','audit_error','outcome')
                ORDER BY sampled_at DESC, id DESC LIMIT 1"""
         ).fetchone()
         caps = scheduler.remaining_caps(con, now, cfg, mode)

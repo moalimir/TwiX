@@ -15,6 +15,7 @@ from services.common.config import settings
 from services.common.db import connect
 from services.operator import bot, scheduler
 from services.operator.executor import make_executor
+from services.operator.review import push_breaker_alerts
 
 log = logging.getLogger("twix.operator")
 
@@ -50,6 +51,10 @@ async def scheduler_loop(cfg: dict) -> None:
 
 async def notify_loop(app, cfg: dict) -> None:
     while True:
+        try:
+            await push_breaker_alerts(app)
+        except Exception as exc:
+            log.warning("Breaker alert delivery failed (%s)", type(exc).__name__)
         try:
             await bot.push_new_cards(app, cfg)
         except Exception as e:

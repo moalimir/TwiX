@@ -192,3 +192,24 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
                        VALUES (?, ?, ?, 1)""",
                     [(row["id"], chat_id, now.isoformat()) for row in digest],
                 )
+
+
+async def push_breaker_alerts(app) -> None:
+    chat_id = review_chat_id()
+    if not chat_id:
+        return
+    with closing(connect()) as con:
+        pending = con.execute(
+            """SELECT a.id, a.result, a.sampled_at FROM audit_log a
+               WHERE a.kind='breaker' AND NOT EXISTS (
+                   SELECT 1 FROM breaker_alerts b WHERE b.event_id=a.id AND b.chat_id=?
+               ) ORDER BY a.id LIMIT 20""", (chat_id,),
+        ).fetchall()
+        for event_id, reason, timestamp in pending:
+            await app.bot.send_message(
+                chat_id=chat_id,
+                text=f"Breaker tripped · {reason.replace('_', ' ')}\n{timestamp} UTC\nCheck /status.",
+            )
+            with con:
+                con.execute("INSERT OR IGNORE INTO breaker_alerts (event_id,chat_id) VALUES (?,?)",
+                            (event_id, chat_id))

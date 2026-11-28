@@ -2,8 +2,8 @@
 Description=Run TwiX auditor on a schedule
 
 [Timer]
-# Hourly: picks up 1h/24h outcome samples and reach checks; visibility runs each pass.
-OnCalendar=hourly
+# Poll due samples every 15 minutes. SQLite tracks the separate visibility cadence.
+OnCalendar=*-*-* *:00/15:00
 Persistent=true
 
 [Install]

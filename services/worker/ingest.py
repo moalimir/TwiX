@@ -127,7 +127,7 @@ def upsert_candidate(con: sqlite3.Connection, row: dict) -> None:
 
 def make_api():
     from twscrape import API
-    return API(str(ACCOUNTS_DB))
+    return API(str(ACCOUNTS_DB), raise_when_no_account=True, wait_timeout=15)
 
 
 def _fresh_original(t, now: datetime, max_age: int) -> bool:

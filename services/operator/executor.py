@@ -15,6 +15,8 @@ import json
 import logging
 import subprocess
 
+from services.common.transport import failure_reason
+
 log = logging.getLogger("twix.operator.executor")
 WRITE_TYPES = ("reply", "quote", "post")
 
@@ -37,19 +39,6 @@ def dry_run_execute(row: dict, cfg: dict, con) -> dict:
     )
     log.info("DRY-RUN %s -> %r", row["action_type"], (row.get("content") or "")[:80])
     return {"dry_run": True}
-
-
-def _classify(text: str) -> str:
-    t = (text or "").lower()
-    if "cloudflare" in t or "challenge" in t:
-        return "challenge"
-    if "429" in t:
-        return "http_429"
-    if "403" in t:
-        return "http_403"
-    if "cookie" in t or "auth" in t or "login" in t:
-        return "expired_cookie"
-    return "xactions_error"
 
 
 def xactions_execute(row: dict, cfg: dict, con) -> dict:
@@ -77,7 +66,7 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
     except FileNotFoundError:
         return {"error": "xactions_not_installed"}
     if out.returncode != 0:
-        return {"error": _classify(out.stderr or out.stdout), "uncertain": True}
+        return {"error": failure_reason(out.stderr or out.stdout) or "xactions_error", "uncertain": True}
     try:
         confirmation = json.loads(out.stdout)
     except (TypeError, ValueError):

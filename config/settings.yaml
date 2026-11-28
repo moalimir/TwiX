@@ -98,6 +98,7 @@ growth:                        # dynamic, algorithm-aligned growth engine
   reply_post_ratio: [70, 30]   # baseline reply:post mix; adapts from outcomes
   bandit_enabled: false        # enable after outcome data accumulates (phase 4)
   bandit_explore_rate: 0.15    # fraction of budget spent exploring non-winning plays
+  bandit_min_outcomes: 20     # confirmed mature outcomes required before adapting
   strategies:                  # portfolio of plays (bandit arms)
     - early_reply_mid_tier
     - author_directed_question
@@ -110,7 +111,10 @@ audit:
   visibility_per_day: 2
   reach_sample_minutes: 60     # engagement sample age after posting
   reach_zero_run: 3            # N consecutive zero-engagement replies trips the reach breaker
+  followback_scan_limit: 5000  # cap a daily public follower scan; incomplete scans only establish positives
+  read_timeout_seconds: 120
 
 breakers:
   critic_reject_rate_max: 0.60 # over 24h
   injection_spike_max: 3       # >= N injection-flagged drafts in 24h trips the breaker
+  duplicate_spike_max: 3      # recent gate attempts reporting semantic duplicates

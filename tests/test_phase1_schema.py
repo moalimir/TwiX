@@ -39,13 +39,14 @@ def test_existing_schema(tmp: Path) -> None:
         "    last_evergreen_at            TEXT,\n", ""
     ).replace("    target_tweet_id   TEXT,\n    target_user_id    TEXT,\n", "    target_tweet_id   TEXT,\n")
     old_schema = re.sub(
-        r"CREATE TABLE IF NOT EXISTS (?:review_cards|warmup_responses) \(.*?\n\);\n",
+        r"CREATE TABLE IF NOT EXISTS (?:review_cards|warmup_responses|follower_snapshots|breaker_alerts) \(.*?\n\);\n",
         "", old_schema, flags=re.DOTALL,
     )
     con = sqlite3.connect(path)
     con.executescript(old_schema)
     assert "last_posted_at" not in {row[1] for row in con.execute("PRAGMA table_info(candidates)")}
     assert "next_dispatch_at" not in {row[1] for row in con.execute("PRAGMA table_info(system_state)")}
+    assert not con.execute("SELECT 1 FROM sqlite_master WHERE name IN ('follower_snapshots','breaker_alerts')").fetchall()
     con.execute("INSERT INTO discovered_posts (tweet_id, author_id, text) VALUES ('3', '9', 'old post')")
     con.execute("INSERT INTO candidates (user_id, handle) VALUES ('9', 'alice')")
     con.execute("INSERT INTO system_state (id, mode, auto_release_enabled) VALUES (1, 'AWAY', 0)")

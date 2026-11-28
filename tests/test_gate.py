@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import init_db
+from services.auditor.learn import GrowthPolicy
 from services.intelligence import critic, gate, llm
 from services.intelligence.drafter import Draft
 from services.intelligence.ranker import score_draft
@@ -197,6 +198,20 @@ def test_selects_highest_ranked_safe_draft(tmp_path: Path) -> None:
     assert tuple(saved) == ("quote", QUOTE, score_draft(verdicts[quote].probabilities), 0)
     assert con.execute("SELECT COUNT(*) FROM audit_log WHERE kind='gate_injection'").fetchone()[0] == 1
     assert gate.process_new(con, cfg, **kwargs) == 0
+
+
+def test_learning_selects_an_eligible_draft(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    _insert_post(con)
+    question = Draft("reply", ("How does this framework handle backpressure when the executor saturates?",))
+    quote = Draft("quote", (QUOTE,))
+    cfg = {**CFG, "growth": {"bandit_explore_rate": 0}, "gate": {**CFG["gate"], "algo_scorer_enabled": True}}
+    policy = GrowthPolicy({"author_directed_question": 1.0, "quote_amplify": 0.0}, 0.7, 45)
+    assert gate.process_new(con, cfg, draft_fn=lambda *_: [question, quote], embed_fn=_embeddings,
+                            screen_fn=lambda draft, *_: _screen(reply=float(draft == quote)), policy=policy) == 1
+    saved = con.execute("SELECT action_type,strategy FROM action_queue").fetchone()
+    assert tuple(saved) == ("reply", "author_directed_question")
+    con.close()
 
 
 def test_labelled_failures_have_no_publishable_content(tmp_path: Path) -> None:
@@ -384,6 +399,7 @@ if __name__ == "__main__":
     test_provider_requires_hosted_opt_in_and_rejects_invalid_content()
     for test in (test_process_new_enqueue_idempotent, test_drafting_does_not_block_pause,
                  test_process_new_only_drafts_eligible_enriched_posts, test_selects_highest_ranked_safe_draft,
+                 test_learning_selects_an_eligible_draft,
                  test_labelled_failures_have_no_publishable_content, test_cosine_blocks_paraphrases_of_ledger_content,
                  test_gate_defers_if_history_changes_during_screen, test_gate_uses_current_mode_and_starts_veto_when_saved,
                  test_missing_required_checks_retry_without_queueing, test_critic_fallback_uses_author_engagement_on_ties,

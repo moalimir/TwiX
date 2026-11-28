@@ -55,8 +55,8 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
                   └──────────────┘                         ▼
                                                    ┌──────────────┐
                  ┌───────────────────────────┐     │  X (write)   │
-                 │ TIMER: auditor (2×/day +   │     └──────────────┘
-                 │ hourly reach sample)       │
+                 │ TIMER: auditor (15 min)   │     └──────────────┘
+                 │  • 1h/24h outcome samples │
                  │  • visibility check        │────▶ trips breaker → system_state=PAUSED
                  │  • reach-decay check       │
                  └───────────────────────────┘
@@ -121,9 +121,11 @@ Invoked locally over subprocess CLI or localhost MCP, one action per call. Execu
 The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the newly published ID. For an action that creates no tweet, return `{"ok":true}`. The `{target}` placeholder passes the user ID for follow or unfollow and the tweet ID for other targeted actions. Adapters can also use `{target_user_id}` and `{target_tweet_id}` explicitly. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` so the claim is durable before the adapter starts.
 
 ### 3.6 Auditor (timer)
-- **Visibility check (2×/day):** a burner fetches the parent threads of the two most recent replies; absent or spam-folded → breaker.
-- **Reach-decay check (~hourly on recent replies):** samples engagement ~1h post-publish; a run of zero engagement in active threads → breaker (catches silent derank that leaves the reply visible). Writes samples to `audit_log`.
-- **Outcome sampling + learning:** samples engagement on executed actions at ~1h and ~24h into `outcomes`; top performers are promoted into the few-shot persona pool, poor performers demoted — the quality feedback loop.
+
+- Every 12 hours a burner checks the public parent threads of the two most recent confirmed replies. Absence from the returned replies trips the breaker. Public results do not establish why a reply is missing.
+- Every 15 minutes the auditor looks for due outcome samples from the confirmed execution ledger. It records public engagement near 1h and 24h, with up to an hour for each stage, and leaves missed windows unmeasured. A run of zero 1h engagement on replies in active threads trips the reach breaker. Missing observations interrupt that run.
+- Daily public follower snapshots support net follower change and follow-back checks after 14 days. Only a complete public follower scan establishes a negative follow-back. A partial scan can confirm a positive match.
+- Weekly persona refresh promotes measured winners into the learned few-shot file. Adaptive play selection requires opt-in and a minimum number of mature outcomes. It chooses among actually eligible plays and can adjust mix and freshness within the configured ceiling.
 
 ## 4. Data model (`state.db`)
 
@@ -165,10 +167,10 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 `mode` (`ACTIVE` · `AWAY` · `PAUSED`), `last_human_interaction_at`, `breaker_reason` (nullable), `auto_release_enabled` (boolean), `updated_at`. Discovery stores `primary_follower_count` and `primary_follower_sampled_at` from the latest public profile observation. The worker requires a fresh observation each cycle when a primary handle is configured; the stored sample supports inspection of prior candidate scoring.
 
 ### `audit_log`
-Visibility, reach, and dry-run samples with timestamps; feeds breaker logic and later tuning.
+Visibility, reach evidence, breaker events, and dry-run samples with timestamps. `breaker_alerts` stores successful Telegram delivery receipts per breaker event and chat.
 
 ### `outcomes`
-Per-executed-action engagement samples (likes, replies, reposts, profile visits, follows attributed) at `1h`/`24h` stages. Powers the persona feedback loop and the `/stats` growth metrics. Follow-back itself is read from `candidates.followed_back`.
+Per-executed-content engagement samples (likes, replies, and reposts including quotes) at `1h`/`24h` stages. The public sampler leaves the profile-visit and attributed-follow fields null. Follow-back is read from `candidates.followed_back` with its observation date, and `follower_snapshots` stores public counts by account and date.
 
 ## 5. Autonomy tiers and the critic mapping
 
@@ -211,15 +213,16 @@ Burner cookies, the primary browser profile, LLM API keys, and the Telegram toke
 
 ## 8. Circuit breakers
 
-Flip `system_state=PAUSED`, set `breaker_reason`, and fire a high-priority Telegram alert on any of:
-1. Cloudflare challenge, HTTP 403/429 spike, or expired session cookie in XActions.
+Set `system_state=PAUSED` and persist `breaker_reason` with a durable event. The operator sends the corresponding Telegram alert and retries failed deliveries. Breaker conditions include the following.
+
+1. Cloudflare challenge, HTTP 403/429, expired session, or unavailable burner on a required read.
 2. Failed visibility audit.
-3. Failed reach-decay audit.
+3. Failed reach-decay audit or unavailable engagement on a due sample.
 4. Critic rejection rate >60% over 24h, or repeated near-duplicate queued drafts.
 5. Injection-flag spike.
 6. Budget-ledger anomaly attempting to exceed a hard ceiling.
 
-Recovery is manual: the operator inspects, fixes, and issues `/resume`, which clears `breaker_reason` and restores the prior mode.
+After investigating the breaker and resolving any uncertain execution, the operator issues `/resume` to clear `breaker_reason` and return to ACTIVE.
 
 ## 9. Local runtime layout
 
@@ -227,7 +230,7 @@ Recovery is manual: the operator inspects, fixes, and issues `/resume`, which cl
 | --- | --- | --- | --- |
 | `twix-worker` | Python asyncio | always (backoff) | ingestion + intelligence; no write privilege |
 | `twix-operator` | Python asyncio + Node XActions | always (fail-closed) | control bot + scheduler + browser writes |
-| `twix-auditor` | Python (timer) | scheduled (2×/day + hourly sample) | visibility + reach audits, breakers |
+| `twix-auditor` | Python (timer) | every 15 minutes | visibility, outcomes, breakers, learning |
 
 Supervised by `systemd` user units (or `supervisord`). Fail-closed startup checks: verify `state.db` reachable, `system_state` row present, secrets loaded; refuse to start the writer if the ledger is unreadable. Restart never resets caps — the ledger is durable.
 

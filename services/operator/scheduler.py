@@ -10,6 +10,7 @@ import random
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from services.auditor import learn
 from services.operator.executor import WRITE_TYPES, confirmed_tweet_id
 from services.operator.queue_ops import parse_queue_time, propose_due_unfollow, relationship_ready
 from services.operator.timing import audience_hour, effective_mode, evergreen, local_time, veto_deadline, waking_hour
@@ -28,11 +29,15 @@ ACTION_BUDGET = {action: name for name, actions in BUDGET_TYPES.items() for acti
 
 # ---- breakers --------------------------------------------------------------
 
-def trip(con: sqlite3.Connection, reason: str) -> None:
-    con.execute(
-        "UPDATE system_state SET mode='PAUSED', away_automatic=0, breaker_reason=?, updated_at=datetime('now') WHERE id=1",
-        (reason,),
+def trip(con: sqlite3.Connection, reason: str, *, only_if_running: bool = False) -> bool:
+    cur = con.execute(
+        """UPDATE system_state SET mode='PAUSED', away_automatic=0, breaker_reason=?, updated_at=datetime('now')
+           WHERE id=1 AND (mode!='PAUSED' OR (?=0 AND breaker_reason IS NOT ?))""",
+        (reason, int(only_if_running), reason),
     )
+    if cur.rowcount and reason not in ("manual_pause", "killswitch"):
+        con.execute("INSERT INTO audit_log (kind,result) VALUES ('breaker',?)", (reason,))
+    return cur.rowcount == 1
 
 
 def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
@@ -110,9 +115,9 @@ def caps_ok(con: sqlite3.Connection, action_type: str, now: datetime, cfg: dict,
     return remaining_caps(con, now, cfg, "AWAY" if away else "ACTIVE").get(ACTION_BUDGET.get(action_type), 0) > 0
 
 
-def pop_ready(con: sqlite3.Connection, now: datetime, *, eligible=lambda row: True) -> dict | None:
+def pop_ready(con: sqlite3.Connection, now: datetime, *, eligible=lambda row: True, choose=None) -> dict | None:
     bad_schedules = []
-    ready = None
+    ready = []
     for row in con.execute(
         """SELECT * FROM action_queue
            WHERE (status='APPROVED' OR (status='AUTO_RELEASED' AND injection_flag=0)) AND action_type!='thread'
@@ -123,14 +128,35 @@ def pop_ready(con: sqlite3.Connection, now: datetime, *, eligible=lambda row: Tr
             if row["scheduled_for"] is None or parse_queue_time(row["scheduled_for"]) <= now:
                 candidate = dict(row)
                 if eligible(candidate):
-                    ready = candidate
-                    break
+                    ready.append(candidate)
+                    if choose is None:
+                        break
         except ValueError:
             log.warning("Holding queue item %s with an invalid schedule", row["id"])
             bad_schedules.append((row["id"],))
     if bad_schedules:
         con.executemany("UPDATE action_queue SET status='HELD' WHERE id=?", bad_schedules)
-    return ready
+    return (choose(ready) if choose else ready[0]) if ready else None
+
+
+def _adaptive_dispatch(con, cfg, now, policy: learn.GrowthPolicy, ready: list[dict]) -> dict:
+    first = ready[0]
+    peers = [row for row in ready if row["status"] == first["status"] and evergreen(row) == evergreen(first)]
+    scheduled = next((row for row in peers if row["scheduled_for"] is not None), None)
+    if scheduled:
+        return scheduled
+    types = {row["action_type"] for row in peers}
+    if "post" in types and types.intersection(("reply", "quote")):
+        since = (now - timedelta(days=1)).strftime(LEDGER_FMT)
+        replies, posts = con.execute(
+            """SELECT COALESCE(SUM(action_type IN ('reply','quote')),0), COALESCE(SUM(action_type='post'),0)
+               FROM execution_ledger WHERE executed_at>=?""", (since,),
+        ).fetchone()
+        skip = ("post",) if replies < (replies + posts + 1) * policy.reply_share else ("reply", "quote")
+        peers = [row for row in peers if row["action_type"] not in skip]
+    plays = [learn.strategy_for(row["action_type"], row["content"]) for row in peers]
+    preferred = learn.preferred_play(policy, cfg, set(plays))
+    return next((row for row, play in zip(peers, plays) if preferred and play == preferred), peers[0])
 
 
 def _record_execution(con, row, tweet_id, account) -> None:
@@ -263,7 +289,9 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
                 return False
             return True
 
-        row = pop_ready(con, now, eligible=eligible)
+        policy = learn.growth_policy(con, cfg)
+        choose = (lambda ready: _adaptive_dispatch(con, cfg, now, policy, ready)) if policy else None
+        row = pop_ready(con, now, eligible=eligible, choose=choose)
         if row is None:
             if capped:
                 return {"status": "cap_reached", "action_type": capped[0]}
@@ -271,7 +299,8 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         lo, hi = cfg["budgets"]["away" if mode == "AWAY" else "active"]["cooldown_minutes"]
         if not 0 <= lo <= hi:
             raise ValueError("invalid cooldown range")
-        con.execute("UPDATE action_queue SET status='EXECUTING' WHERE id=?", (row["id"],))
+        con.execute("UPDATE action_queue SET status='EXECUTING', strategy=? WHERE id=?",
+                    (learn.strategy_for(row["action_type"], row["content"]), row["id"]))
 
     qid = row["id"]
     row["status"] = "EXECUTING"

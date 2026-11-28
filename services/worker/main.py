@@ -9,9 +9,12 @@ import asyncio
 import logging
 import random
 
+from services.auditor import learn
 from services.common.config import settings
 from services.common.db import connect, mode
+from services.common.transport import failure_reason
 from services.intelligence import gate
+from services.operator.scheduler import trip
 from services.worker import ingest
 
 log = logging.getLogger("twix.worker")
@@ -26,13 +29,21 @@ async def run(once: bool = False, discovery_only: bool = False) -> None:
             if mode(con) == "PAUSED":
                 log.info("PAUSED — skipping ingestion cycle")
             else:
-                n_posts, n_cand, band = await ingest.run_cycle(api, con, cfg, enqueue_warmups=not discovery_only)
+                policy = None if discovery_only else learn.growth_policy(con, cfg)
+                cycle_cfg = cfg if policy is None else {
+                    **cfg, "discovery": {**cfg["discovery"], "max_post_age_minutes": policy.max_age_minutes}
+                }
+                n_posts, n_cand, band = await ingest.run_cycle(api, con, cycle_cfg, enqueue_warmups=not discovery_only)
                 n_drafts = 0
                 if not discovery_only and band is not None:
-                    n_drafts = gate.process_new(con, cfg, follower_band=band)
+                    n_drafts = gate.process_new(con, cfg, follower_band=band, policy=policy)
                 log.info("cycle done — posts=%d candidates=%d drafts=%d", n_posts, n_cand, n_drafts)
         except Exception as e:  # ingestion must never crash the loop
-            log.exception("ingestion cycle failed: %s", e)
+            reason = failure_reason(e)
+            if reason:
+                with con:
+                    trip(con, reason, only_if_running=True)
+            log.warning("Ingestion cycle failed (%s)", reason or type(e).__name__)
         finally:
             con.close()
         if once:

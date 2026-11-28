@@ -108,12 +108,41 @@ Keep `execution.dry_run: true` and the database auto-release switch off.
 Run `python -B tests/test_phase3.py` for the simulated Telegram review flow and
 `python -B tests/test_executor.py` for the CLI confirmation contract.
 
-## Status
+## Phase 4 audits and rollout
 
-The worker implements discovery, drafting, and the quality gate. The operator
-implements the review queue, scheduler, and dry-run execution. The auditor
-implements visibility and reach checks. See [docs/PRD.md](docs/PRD.md) §9 for
-the staged validation before live execution.
+Run `python scripts/init_db.py` to add the audit tables. With the burner and
+primary public handle configured, run `python -m services.auditor.main --loop`
+or enable `twix-auditor.timer` on Linux. The auditor checks the two most recent
+confirmed replies every 12 hours and polls for 1-hour and 24-hour engagement
+samples every 15 minutes. A missed sampling window leaves that observation
+unknown. When a breaker pauses the scheduler, the operator retries the Telegram
+alert until delivery succeeds. Check `/status` before issuing `/resume`.
+
+`/stats` shows rolling action spend, follow-back among confirmed follows checked
+after 14 days, replies with engagement at 24 hours, and net follower change
+against the latest same-account snapshot at least 14 days earlier. It shows `n/a`
+when an observation is missing. `audit.followback_scan_limit` defaults to 5,000
+followers per scan. The auditor can confirm matches in a partial scan. An
+absent candidate counts as a negative only when the primary account is public
+and the scan covers its full follower list within the cap. `/stats` excludes
+unknown outcomes, so the shown rate can overstate follow-back across all mature
+follows. Public reads supply engagement counts and leave profile visits and
+attributed follows unmeasured.
+
+The auditor refreshes learned voice samples weekly from confirmed, engaged
+content. `growth.bandit_enabled` defaults to `false`. With explicit opt-in and
+at least 20 mature outcomes by default, the scheduler can favor eligible growth
+plays, adjust the reply/post mix, and make discovery stricter within the
+configured freshness limit. The `question_post` play covers originals ending in
+a question mark. Plain originals stay eligible for scheduling and contribute to
+the reply/post mix, with no bandit arm of their own.
+
+Run `python -B tests/test_phase4.py` to verify a missing reply, a 429, and Telegram
+alert retry offline. The live acceptance check calls for 7–14 days of Tier 3-only
+execution at 4–6 actions per day with clean reply visibility. Keep dry-run on
+until that pilot is explicitly approved. During the pilot keep Tier 1 live
+dispatch and Tier 2 auto-release disabled. See [the PRD](docs/PRD.md) §8–9 for
+the acceptance criteria and rollout order.
 
 ## Notes
 

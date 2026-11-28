@@ -9,10 +9,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 from services.auditor import audit, learn
 from services.common.config import settings
-from services.common.db import connect, mode
+from services.common.db import connect
+from services.common.transport import failure_reason
 from services.operator import scheduler
 from services.worker.ingest import make_api
 
@@ -20,32 +22,43 @@ log = logging.getLogger("twix.auditor")
 
 
 def _maybe_trip(con, reason: str) -> None:
-    if mode(con) != "PAUSED":
-        scheduler.trip(con, reason)
-        con.commit()
-        log.warning("BREAKER tripped: %s", reason)
+    with con:
+        if scheduler.trip(con, reason, only_if_running=True):
+            log.warning("Breaker tripped (%s)", reason)
+
+
+async def run_pass(api, con, cfg, now: datetime, persona_path=learn.PERSONA_LEARNED) -> None:
+    reason = audit.evaluate_breakers(con, cfg, now)
+    if reason:
+        _maybe_trip(con, reason)
+    timeout = cfg.get("audit", {}).get("read_timeout_seconds", 120)
+    try:
+        visible = await asyncio.wait_for(audit.audit_visibility(api, con, cfg, now), timeout)
+        sampled = await asyncio.wait_for(audit.sample_due(api, con, cfg, now), timeout)
+        followed_back = await asyncio.wait_for(audit.sample_followers(api, con, cfg, now), timeout)
+    except Exception as exc:
+        reason = failure_reason(exc) or "audit_unavailable"
+        with con:
+            audit.record_audit(con, "audit_error", reason, now)
+            scheduler.trip(con, reason, only_if_running=True)
+        log.warning("Audit read failed (%s)", reason)
+        return
+    learn.refresh_persona(con, cfg, path=persona_path, now=now)
+    log.info("Audit done — visibility=%d sampled=%d follow-back checks=%d",
+             visible["checked"], sampled["sampled"], followed_back)
 
 
 async def run_once(cfg: dict) -> None:
-    api = make_api()
     con = connect()
     try:
-        vis = await audit.audit_visibility(api, con, cfg)
-        if not vis.get("ok"):
-            _maybe_trip(con, vis["reason"])
-
-        s = await audit.sample_due(api, con, cfg)
-        if s.get("reach_decayed"):
-            _maybe_trip(con, "reach_decay")
-
-        reason = audit.evaluate_breakers(con, cfg)
-        if reason:
-            _maybe_trip(con, reason)
-
-        learn.refresh_persona(con, cfg)
-        log.info("audit done — sampled=%d reach_decayed=%s", s.get("sampled", 0), s.get("reach_decayed"))
-    except Exception as e:  # a read error must not take the process down
-        log.exception("audit pass failed: %s", e)
+        try:
+            api = make_api()
+        except Exception as exc:
+            _maybe_trip(con, failure_reason(exc) or "burner_unavailable")
+            return
+        await run_pass(api, con, cfg, datetime.now(timezone.utc))
+    except Exception as exc:
+        log.error("Audit pass failed (%s)", type(exc).__name__)
     finally:
         con.close()
 
@@ -56,13 +69,13 @@ async def run(loop: bool) -> None:
         await run_once(cfg)
         if not loop:
             return
-        await asyncio.sleep(3600)  # hourly in dev; production uses the systemd timer
+        await asyncio.sleep(900)  # matches the systemd timer
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--loop", action="store_true", help="keep running hourly instead of one pass")
+    ap.add_argument("--loop", action="store_true", help="run every 15 minutes instead of once")
     args = ap.parse_args()
     asyncio.run(run(loop=args.loop))
 

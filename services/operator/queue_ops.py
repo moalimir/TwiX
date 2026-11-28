@@ -7,6 +7,8 @@ import sqlite3
 from datetime import datetime, timezone
 from hashlib import blake2s
 
+from services.auditor.learn import strategy_for
+
 OPEN = ("PENDING_REVIEW", "HELD")
 
 
@@ -92,7 +94,7 @@ def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
 
 
 def enqueue_manual(con: sqlite3.Connection, text: str, action_type: str = "post",
-                   scheduled_for: str | None = None, strategy: str = "question_post") -> int:
+                   scheduled_for: str | None = None, strategy: str | None = None) -> int:
     """Queue an operator-submitted original (Tier 3, source=manual). Returns row id."""
     if scheduled_for is not None:
         scheduled_for = parse_queue_time(scheduled_for, require_offset=True).isoformat()
@@ -100,7 +102,7 @@ def enqueue_manual(con: sqlite3.Connection, text: str, action_type: str = "post"
         """INSERT INTO action_queue
              (action_type, content, autonomy_tier, status, source, scheduled_for, strategy)
            VALUES (?, ?, 3, 'PENDING_REVIEW', 'manual', ?, ?)""",
-        (action_type, text, scheduled_for, strategy),
+        (action_type, text, scheduled_for, strategy or strategy_for(action_type, text)),
     )
     con.commit()
     return cur.lastrowid
