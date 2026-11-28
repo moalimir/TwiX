@@ -23,6 +23,7 @@ Growing a credible X account in any chosen domain rewards early, substantive eng
 - **G6 — Account protection.** Enforce isolation, pacing, caps, and fail-closed breakers to protect account standing and reply visibility.
 - **G7 — Minimal, educational, maintainable.** Few moving parts, readable code, one datastore; a system one person can fully understand and keep running.
 - **G8 — Measurable growth.** Track the real objective, not vanity metrics: 14-day follow-back rate, reply→engagement rate, and net follower delta — surfaced via `/stats` and fed back into drafting.
+- **G9 — Adaptive, algorithm-aligned growth.** Treat growth as a portfolio of plays optimized against X's own open-source ranker and real measured outcomes, not a fixed recipe.
 
 ## 3. Non-goals
 
@@ -42,18 +43,21 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-D1** Poll a private X List of 40–80 relevant accounts (researchers, builders, commentators — whoever defines the chosen domain) every 20–30 minutes (jittered) via burner sessions.
 - **FR-D2** Run narrow keyword searches (operator-defined keywords for the chosen domain) filtered to English, non-reply originals with early traction.
 - **FR-D3** For posts under 45 minutes old passing velocity thresholds, fetch the author bio and top 5 existing replies into context.
-- **FR-D4** Harvest active commenters from mid-tier threads in the domain as follow candidates; record follower count, following/follower ratio, and recent posting dates.
+- **FR-D4** Harvest active commenters from mid-tier threads in the domain as follow candidates; record follower count, following/follower ratio, and recent posting dates. Size reply/follow targets relative to the account's own current follower count (≈2–20×), recomputed as it grows, not a fixed absolute band.
 - **FR-D5** Discovery performs **zero outbound writes**. Read-only, burner identities only.
 
 ### 5.2 Intelligence and quality gate (FR-I)
 - **FR-I1** Score candidate posts by freshness, reply/bookmark velocity, and domain relevance; discard posts older than 45 minutes.
 - **FR-I2** Draft 2–3 concise technical angles (edge case, concrete comparison, second-order implication) in the operator's voice using 3–5 few-shot samples, or return `SKIP`.
 - **FR-I3 — Injection screen (required).** Before drafting, treat all scraped thread text as untrusted and fence it. After drafting, reject any draft that (a) echoes instructions found in the source, (b) is off-topic relative to the parent post, or (c) contains content not grounded in the thread. Flag on `action_queue.injection_flag`.
-- **FR-I4 — Stage 1 deterministic linter.** Reject drafts that violate length bounds (40–240 chars for replies), contain banned bot openers, emojis, exclamation marks, hashtags, ≥2 `@mentions`, or exceed a 0.78 cosine similarity against the parent post or existing replies (local embeddings).
+- **FR-I4 — Stage 1 deterministic linter.** Reject drafts that violate length bounds (40–240 chars for replies), contain banned bot openers, emojis, exclamation marks, hashtags, ≥2 `@mentions`, or exceed a 0.78 cosine similarity against the parent post or existing replies (local embeddings). Also reject external links in original posts (move them to a follow-up reply or the bio, since links are deboosted).
 - **FR-I5 — Stage 2 independent critic (optional, config-gated).** Separate evaluator grades technical specificity, novelty, human cadence, and factual grounding 1–10. Mapping: ≥8.5 (≥9.0 in AWAY) → Tier 2 eligible; 7.0–8.4 → Tier 3; <7.0 → discard + log. When disabled, all drafts default to Tier 3 (human-only).
 - **FR-I6** The intelligence layer holds no X credentials and no write tools. It only writes proposal rows into `state.db`.
 - **FR-I7 — Cross-time self-dedup.** Also reject drafts above the cosine threshold against the operator's own recent executed posts/replies (from `execution_ledger` content), preventing repeated takes across different threads.
 - **FR-I8 — Ideation drafting.** On an operator seed (topic/angle sent via the bot, `source=ideation`), the drafter expands it into original post/thread candidates for review — same quality gate, no discovery parent.
+- **FR-I9 — Algorithm-aware scoring.** Score each draft with a locally vendored copy of X's open-source ranker (`xai-org/x-algorithm`) and prefer the top-predicted candidate. Weights come versioned from the repo and are re-pulled on update; never hardcode blog-reported numbers. Store the predicted score in `action_queue.algo_score`.
+- **FR-I10 — Negative-signal gate.** Estimate block / mute / report / "show less" risk for a draft and drop high-risk ones — these signals cut account-wide reach, not just the single post. Record the risk in `linter_flags`.
+- **FR-I11 — Author-engagement bias.** Prefer replies that invite the original author to respond (an author-engaged reply is the highest-weight signal) and that create curiosity driving profile visits (tracked in `outcomes.profile_visits`).
 
 ### 5.3 Control plane (FR-C)
 - **FR-C1** Push a formatted draft card per `PENDING_REVIEW` item with inline controls: **Approve Now**, **Edit**, **Hold**, **Drop**. Tier 2 cards show a countdown to auto-release.
@@ -81,6 +85,8 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-E6 — Triggered warm-up.** Do not queue a follow on a fixed timer. Require a prior warm-up interaction (reply or like) AND a positive response from the target (they liked or replied); only then queue the follow.
 - **FR-E7 — Golden-hour scheduling.** Prefer posting original content when the operator's own audience is most active (derived from historical engagement timing), within waking hours.
 - **FR-E8 — Dry-run.** A config flag runs execution in dry-run: intended actions are logged to `audit_log` (`kind=dry_run`), never sent and never written to `execution_ledger`. This is the day-0 default.
+- **FR-E9 — Strategy portfolio + bandit.** Maintain several growth plays (early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow). Tag each action with `action_queue.strategy`. A multi-armed bandit over `outcomes` shifts daily budget toward what converts for this account/niche (explore/exploit), always bounded by the hard caps.
+- **FR-E10 — Adaptive mix + freshness.** The reply:post ratio (~70/30 baseline) and the freshness window adapt from observed outcomes rather than staying fixed, within ceilings.
 
 ### 5.6 Observability and breakers (FR-O)
 - **FR-O1 — Visibility audit.** Twice daily, a burner fetches the parent threads of the two most recent replies. If a reply is absent or spam-folded, trip the breaker.
@@ -101,7 +107,7 @@ The numbers below are **example starting defaults, not fixed targets.** The righ
 | Inter-action cooldown | 3–12 min (random) | 8–20 min (random) | halted |
 | Reply post-age cap (`expires_at`) | 55 min from parent | 55 min | n/a |
 
-All caps are **hard ceilings** enforced against `execution_ledger`. Exceeding them is a breaker condition, not a soft warning.
+All caps are **hard ceilings** enforced against `execution_ledger`. Exceeding them is a breaker condition, not a soft warning. Within those ceilings the actual pacing is **dynamic** — it flexes with burner health, reach trend, and which strategy is currently winning — never a fixed daily script.
 
 ## 7. Non-functional requirements
 
@@ -123,12 +129,13 @@ All caps are **hard ceilings** enforced against `execution_ledger`. Exceeding th
 ## 9. Roadmap
 
 1. **Phase 1 — Foundation + read pipeline (Week 1).** Init `state.db` (WAL); configure 1–2 burners in twscrape via cookies; build List poller + top-5 reply enricher; validate ingestion, zero writes.
-2. **Phase 2 — Intelligence + quality gate (Week 2).** Candidate scorer; write personal few-shot style file; Stage 1 linter + local embeddings; injection screen; calibrate the critic offline against 50–100 real posts.
+2. **Phase 2 — Intelligence + quality gate (Week 2).** Candidate scorer; write personal few-shot style file; Stage 1 linter + local embeddings; injection screen; negative-signal gate; vendor and wire X's open-source ranker (`xai-org/x-algorithm`) as the algorithm-aware scorer; calibrate the critic offline against 50–100 real posts.
 3. **Phase 3 — Control plane + dry run (Week 3).** Telegram bot (approval cards + `/post`, `/schedule`, `/draft`, `/queue`, `/stats`, `/killswitch`); content-input + ideation lane; wire XActions to the primary browser in dry-run/manual-approval; test full transitions with auto-release OFF.
-4. **Phase 4 — Breakers, outcomes, gradual autonomy (Week 4).** Visibility + reach auditor and breakers live; outcome sampling + persona feedback loop (FR-O5) on. Leave dry-run, then run Tier 3-only live at a low fixed rate for 7–14 days; verify clean visibility; then unlock Tier 2 timed veto and AWAY throttling.
+4. **Phase 4 — Breakers, outcomes, gradual autonomy (Week 4).** Visibility + reach auditor and breakers live; outcome sampling + persona feedback loop (FR-O5) on. Leave dry-run, then run Tier 3-only live at a low fixed rate for 7–14 days; verify clean visibility; then unlock Tier 2 timed veto and AWAY throttling. Once outcome data accumulates, enable the strategy-portfolio bandit (FR-E9).
 
 ## 10. Open questions
 
 - Burner egress: separate proxy per burner, or accept IP correlation with the primary? (Security trade — see ARCHITECTURE §Security.)
 - Critic model choice: local (Ollama) for cost/privacy vs. hosted (OpenRouter) for judgment quality.
 - Few-shot corpus size and refresh cadence for the operator's voice.
+- Vet `xai-org/x-algorithm` directly (weights, license, maintenance) before vendoring the scorer; blog-reported weights are unreliable.

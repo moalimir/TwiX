@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS action_queue (
     executed_tweet_id TEXT,
     source            TEXT NOT NULL DEFAULT 'discovered',  -- discovered|manual|ideation
     scheduled_for     TEXT,                    -- manual/evergreen posts: earliest run time
+    strategy          TEXT,                    -- growth play this action belongs to (bandit arm)
+    algo_score        REAL,                    -- predicted score from X's open-source ranker
     UNIQUE(action_type, target_tweet_id)
 );
 
@@ -103,6 +105,7 @@ CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_relea
 CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
 CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
 CREATE INDEX IF NOT EXISTS idx_queue_sched    ON action_queue(status, scheduled_for);
+CREATE INDEX IF NOT EXISTS idx_queue_strategy ON action_queue(strategy);
 CREATE INDEX IF NOT EXISTS idx_outcomes_tweet ON outcomes(executed_tweet_id);
 """
 

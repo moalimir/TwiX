@@ -75,7 +75,7 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 - **List poller:** queries a private X List (40–80 accounts) every 20–30 min (jittered) to catch first-hour posts. Burner identities, rotated on cooldown by twscrape.
 - **Search collector:** narrow keyword queries (operator-defined keywords for the chosen domain), filtered to English, non-reply originals with early traction.
 - **Context enricher:** for posts <45 min old over the velocity threshold, fetches author bio + top 5 replies so drafting has full thread awareness.
-- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), recency, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down and are likely to follow back).
+- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), recency, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down and are likely to follow back). Reply/follow targets are sized **relative** to the account's own follower count (~2–20×), recomputed as it grows, not a fixed absolute band.
 
 ### 3.2 Worker — intelligence (credential-free)
 - **Scorer:** ranks by freshness, reply/bookmark velocity, relevance; discards >45 min.
@@ -83,6 +83,9 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 - **Injection screen:** see §6. Rejects drafts that follow embedded instructions, go off-topic, or introduce ungrounded content; sets `injection_flag`.
 - **Stage 1 linter (deterministic, zero-cost):** length 40–240, no banned openers/emojis/exclamations/hashtags, <2 `@mentions`, cosine <0.78 vs parent and existing replies via local embeddings.
 - **Stage 2 critic (optional, config-gated):** independent evaluator, 1–10 on specificity/novelty/cadence/grounding. Maps to tier (see §5). When off, drafts default to Tier 3.
+- **Algorithm-aware scorer:** scores each candidate with a locally vendored copy of X's open-source ranker (`xai-org/x-algorithm`); the top-predicted draft is preferred. Weights are versioned from the repo, never hardcoded. Stored in `action_queue.algo_score`.
+- **Negative-signal gate:** estimates block/mute/report/"show less" risk and drops high-risk drafts (these cut account-wide reach). Risk recorded in `linter_flags`.
+- **Author-engagement bias:** favors replies that invite the original author to respond (highest-weight signal) and spark profile visits.
 - **Cross-time self-dedup:** also rejects drafts too similar (same embeddings) to the operator's own recent executed content, not just the current thread.
 - **Ideation drafting:** on an operator seed (`source=ideation`) expands a topic into original post/thread candidates — same gate, no discovery parent.
 - Output: one `PENDING_REVIEW` row in `action_queue`. Never a network write.
@@ -106,6 +109,8 @@ Wakes on jittered 3–5 min intervals during configured waking hours. Each tick,
 8. Enforce a randomized 3–12 min cooldown before the next executable tick.
 
 Also honored each tick: items are not popped before their `scheduled_for`; the evergreen buffer (`source=manual`, no `scheduled_for`) is dripped during low-discovery windows; original content prefers golden-hour timing; and in **dry-run** the action is logged to `audit_log` (`kind=dry_run`) instead of executed — the day-0 default.
+
+Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `outcomes` (arms tagged in `action_queue.strategy`) shifts daily budget toward the winning play within the hard caps; the reply:post mix (~70/30 baseline) and freshness window adapt the same way. The portfolio of plays — early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow — competes, and the bandit grows what converts for this account and niche.
 
 ### 3.5 XActions worker (Node.js)
 Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
@@ -144,6 +149,8 @@ Follow-back prospects: fit score, follower band, following/follower ratio, recip
 | `executed_tweet_id` | set on execution |
 | `source` | `discovered` · `manual` · `ideation` |
 | `scheduled_for` | nullable; earliest run time for manual/evergreen posts |
+| `strategy` | growth play (bandit arm) this action belongs to |
+| `algo_score` | predicted score from X's open-source ranker |
 | | `UNIQUE(action_type, target_tweet_id)` |
 
 ### `execution_ledger` (immutable, append-only)
@@ -248,6 +255,8 @@ x-growth-engine/            # repo root (dir: TwiX)
 - **Patch locally** when upstream lags: XActions' self-healing query-ID discovery absorbs many X changes; the fence is a small local patch when it does not.
 - A failed smoke test keeps the pinned version and alerts — it never auto-upgrades a running writer.
 
+**Algorithm scorer.** X's open-source ranker (`xai-org/x-algorithm`) is vendored read-only and re-pulled on update. It is a *scoring input only*, never a write path, and the repo's own weights are used — blog-reported numbers are ignored. If X stops publishing it or it diverges from production ranking, the scorer degrades to the LLM critic.
+
 **Owning stealth (optional, deferred).** If upstream stealth proves weak, vendor `twscrape` and `XActions` as git submodules under `vendor/` behind thin adapters (`services/common/scrape.py`, `.../execute.py`) so our code never touches their internals and upstream updates don't ripple. Local stealth patches — per-session UA/TLS rotation, human timing curves (not flat jitter), typo-then-correct typing, viewport/profile variance, daily action-type mix — live as a re-appliable patch set. Do this only where a measured gap bites; it raises maintenance cost.
 
 ## 11. What was deliberately cut (and why)
@@ -263,3 +272,4 @@ x-growth-engine/            # repo root (dir: TwiX)
 - Silent derank beyond what the reach audit samples.
 - Burner↔primary IP correlation if egress is shared.
 - Upstream tool breakage between weekly checks.
+- Reliance on X's open-source ranker, which X can change, stop publishing, or diverge from production ranking.

@@ -17,12 +17,16 @@ discovery:
   context_reply_count: 5       # top-N existing replies to capture
 
 candidates:
-  follower_band: [300, 15000]
-  ff_ratio_range: [0.5, 1.8]   # following / follower
+  follower_band: [300, 15000]          # absolute floor/ceiling (safety)
+  target_follower_multiplier: [2, 20]  # reply/follow targets relative to YOUR follower count
+  ff_ratio_range: [0.5, 1.8]           # following / follower
 
 gate:
   reply_length: [40, 240]      # chars
   cosine_similarity_max: 0.78  # vs parent + existing replies
+  ban_links_in_originals: true # external links deboosted — move to a follow-up reply/bio
+  negative_signal_gate: true   # drop drafts with high block/mute/report risk
+  algo_scorer_enabled: false   # score drafts with vendored xai-org/x-algorithm (phase 2)
   critic_enabled: false        # off by default; all drafts -> Tier 3
   critic_tier2_threshold: 8.5
   critic_tier2_threshold_away: 9.0
@@ -59,6 +63,18 @@ content:                           # Telegram-submitted / scheduled originals
 learning:
   outcome_samples_minutes: [60, 1440]  # sample executed actions at ~1h and ~24h into outcomes
   persona_refresh_days: 7              # refresh few-shot pool from top performers
+
+growth:                        # dynamic, algorithm-aligned growth engine
+  reply_post_ratio: [70, 30]   # baseline reply:post mix; adapts from outcomes
+  bandit_enabled: false        # enable after outcome data accumulates (phase 4)
+  bandit_explore_rate: 0.15    # fraction of budget spent exploring non-winning plays
+  strategies:                  # portfolio of plays (bandit arms)
+    - early_reply_mid_tier
+    - author_directed_question
+    - quote_amplify
+    - question_post
+    - thread
+    - warm_then_follow
 
 audit:
   visibility_per_day: 2
