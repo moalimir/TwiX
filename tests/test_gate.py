@@ -100,6 +100,29 @@ def test_process_new_enqueue_idempotent(tmp_path: Path) -> None:
     assert gate.process_new(con, CFG, draft_fn=stub_draft, critic_fn=stub_critic) == 0
 
 
+def test_drafting_does_not_block_pause(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    for tweet_id in ("100", "101"):
+        con.execute("""INSERT INTO discovered_posts
+            (tweet_id, author_id, text, velocity, posted_at)
+            VALUES (?, '9', 'Framework tradeoffs under load', 1.0, ?)""", (tweet_id, FRESH))
+    con.commit()
+
+    def draft(row, cfg):
+        if row["tweet_id"] == "100":
+            return [GOOD]
+        assert not con.in_transaction
+        with sqlite3.connect(tmp_path / "state.db", timeout=0) as other:
+            assert other.execute("SELECT COUNT(*) FROM action_queue").fetchone()[0] == 1
+            assert other.execute("SELECT result FROM audit_log WHERE kind='gate'").fetchone()[0] == "enqueued"
+            other.execute("UPDATE system_state SET mode='PAUSED' WHERE id=1")
+        return []
+
+    assert gate.process_new(con, CFG, draft_fn=draft,
+                            critic_fn=lambda *_: (None, False)) == 1
+    assert con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "PAUSED"
+
+
 def test_process_new_only_drafts_eligible_enriched_posts(tmp_path: Path) -> None:
     con = _con(tmp_path)
     with con:
@@ -142,6 +165,8 @@ if __name__ == "__main__":
     test_scorer()
     with tempfile.TemporaryDirectory() as d:
         test_process_new_enqueue_idempotent(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_drafting_does_not_block_pause(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_process_new_only_drafts_eligible_enriched_posts(Path(d))
     print("all gate tests passed")

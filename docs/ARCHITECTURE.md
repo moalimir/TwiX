@@ -95,6 +95,8 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 ### 3.3 Operator — control bot (Telegram)
 - Pushes a draft card per pending item: content, parent link, scores, flags, and (Tier 2) a countdown. Inline: **Approve Now / Edit / Hold / Drop**.
 - Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta).
+- `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
+- If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
 - Optional **morning digest:** batch the overnight queue into one message instead of N separate cards.
 - Inactivity detector: 24h with no human action → AWAY (caps −40–50%, auto-release threshold 9.0, follows paused).
 - Every interaction stamps `system_state.last_human_interaction_at`.
@@ -102,12 +104,12 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 ### 3.4 Operator — scheduler / dispatcher (sole write authority)
 Wakes on jittered 3–5 min intervals during configured waking hours. Each tick, in order:
 1. Read `system_state`; if `PAUSED`, exit immediately.
-2. Mark any `PENDING_REVIEW` past `expires_at` (55 min from parent for replies) as `EXPIRED`.
+2. Mark overdue `PENDING_REVIEW`, `HELD`, `APPROVED`, and `AUTO_RELEASED` actions as `EXPIRED` when `expires_at` is reached (55 min from parent for replies).
 3. Promote eligible Tier 2 items past `auto_release_at` to `AUTO_RELEASED` (only if auto-release is enabled and `injection_flag` is clear).
 4. Compute rolling 24h usage from `execution_ledger`; stop if a cap is hit.
-5. Pop **at most one** ready action (`APPROVED` or `AUTO_RELEASED`).
-6. Invoke XActions for that single action.
-7. On success, append to `execution_ledger` and mark the row `EXECUTED`; on failure mark `FAILED` and evaluate breaker conditions.
+5. Claim **at most one** ready action (`APPROVED` or `AUTO_RELEASED`) as `EXECUTING`. Check mode, timestamps, and caps and commit the claim in one SQLite write transaction.
+6. Invoke XActions outside the transaction. While the call is in flight, a second scheduler tick skips dispatch. Pause and kill-switch commands can update the mode while the scheduler waits. The next tick observes the pause.
+7. On confirmed success, append to `execution_ledger` and mark the row `EXECUTED` in one transaction. A definite pre-send failure marks it `FAILED` and pauses execution. An unknown outcome, including an `EXECUTING` row left over when the sole operator process restarts, moves to `EXECUTION_UNKNOWN` and pauses for reconciliation.
 8. Enforce a randomized 3–12 min cooldown before the next executable tick.
 
 Also honored each tick: items are not popped before their `scheduled_for`; the evergreen buffer (`source=manual`, no `scheduled_for`) is dripped during low-discovery windows; original content prefers golden-hour timing; and in **dry-run** the action is logged to `audit_log` (`kind=dry_run`) instead of executed — the day-0 default.
@@ -116,6 +118,8 @@ Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `out
 
 ### 3.5 XActions worker (Node.js)
 Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
+
+The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the ID of the newly published content. For an action that creates no tweet, return `{"ok":true}`. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` for its SQLite connection so the claim is durable before the adapter starts.
 
 ### 3.6 Auditor (timer)
 - **Visibility check (2×/day):** a burner fetches the parent threads of the two most recent replies; absent or spam-folded → breaker.
@@ -146,7 +150,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 | `critic_score` | nullable when critic disabled |
 | `linter_flags` | JSON |
 | `injection_flag` | boolean; blocks auto-release when set |
-| `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` · `DRY_RUN` |
+| `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTING` · `EXECUTION_UNKNOWN` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` · `DRY_RUN` |
 | `created_at` · `auto_release_at` · `expires_at` | |
 | `executed_tweet_id` | set on execution |
 | `source` | `discovered` · `manual` · `ideation` |
@@ -203,7 +207,7 @@ Burner cookies, the primary browser profile, LLM API keys, and the Telegram toke
 2. **Synthesis + gating:** intelligence drafts, fences/screens for injection, lints, optionally scores; inserts a `PENDING_REVIEW` row with tier, `auto_release_at` (15–25 min replies; 2–4h quotes/follows), `expires_at`.
 3. **Human window:** the bot pushes the card; operator approves/edits/holds/drops, or ignores.
 4. **Resolution:** if ignored and Tier 2 with auto-release enabled and flag clear → `AUTO_RELEASED` at the timer. If Tier 3 and ignored to `expires_at` → `EXPIRED`.
-5. **Execution:** scheduler verifies caps + cooldown, hands one action to XActions, logs the tweet ID to `execution_ledger`, marks `EXECUTED`.
+5. **Execution** starts with a durable claim after mode, time, and cap checks. The scheduler calls XActions and records the confirmed result and `EXECUTED` status together. An uncertain outcome pauses dispatch for operator reconciliation.
 6. **Verification:** auditor later confirms public render + non-zero reach, or trips a breaker.
 
 ## 8. Circuit breakers

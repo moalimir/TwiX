@@ -2,8 +2,9 @@
 
 Contract: `executor(row, cfg, con) -> dict` returning one of
   {"dry_run": True}             — logged to audit_log, no ledger, no write
-  {"tweet_id": "<id>"|None}     — a real write succeeded
-  {"error": "<reason>"}         — a typed failure the scheduler maps to a breaker
+  {"tweet_id": "<id>"}          — a content write was confirmed
+  {"ok": True}                 — a non-content action was confirmed
+  {"error": "<reason>", "uncertain": bool} — failure or unknown outcome
 
 XActions is invoked as a configured CLI (subprocess); its exact command is
 operator-set because the tool's invocation is environment-specific.
@@ -12,10 +13,20 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import subprocess
 
 log = logging.getLogger("twix.operator.executor")
+WRITE_TYPES = ("reply", "quote", "post")
+
+
+def confirmed_tweet_id(value, target_id=None) -> str | None:
+    if type(value) is int:
+        value = str(value)
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = value.lstrip("0")
+        if value and value != str(target_id).lstrip("0"):
+            return value
+    return None
 
 
 def dry_run_execute(row: dict, cfg: dict, con) -> dict:
@@ -41,29 +52,41 @@ def _classify(text: str) -> str:
     return "xactions_error"
 
 
-def _parse_tweet_id(out: str) -> str | None:
-    m = re.search(r"/status/(\d+)", out) or re.search(r'"id(?:_str)?"\s*:\s*"?(\d+)', out)
-    return m.group(1) if m else None
-
-
 def xactions_execute(row: dict, cfg: dict, con) -> dict:
-    """Invoke the configured XActions CLI for one action. Live-only."""
+    """Invoke an operator-configured CLI that prints one JSON confirmation object."""
     xa = cfg["execution"]["xactions"]
-    template = xa.get("command")  # e.g. ["node","xactions","{action}","--text","{content}","--target","{target}"]
+    template = xa.get("command")
     if not template:
         return {"error": "xactions_not_configured"}
-    cmd = [str(p).format(action=row["action_type"],
-                         content=row.get("content") or "",
-                         target=row.get("target_tweet_id") or "") for p in template]
+    if not isinstance(template, list):
+        return {"error": "xactions_invalid_command"}
+    try:
+        cmd = [str(p).format(action=row["action_type"],
+                             content=row.get("content") or "",
+                             target=row.get("target_tweet_id") or "") for p in template]
+    except (ValueError, KeyError, IndexError, AttributeError):
+        return {"error": "xactions_invalid_command"}
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=xa.get("timeout", 120))
     except subprocess.TimeoutExpired:
-        return {"error": "xactions_timeout"}
+        return {"error": "xactions_timeout", "uncertain": True}
     except FileNotFoundError:
         return {"error": "xactions_not_installed"}
     if out.returncode != 0:
-        return {"error": _classify(out.stderr or out.stdout)}
-    return {"tweet_id": _parse_tweet_id(out.stdout)}
+        return {"error": _classify(out.stderr or out.stdout), "uncertain": True}
+    try:
+        confirmation = json.loads(out.stdout)
+    except (TypeError, ValueError):
+        return {"error": "xactions_unconfirmed", "uncertain": True}
+    if not isinstance(confirmation, dict) or confirmation.get("ok") is False or confirmation.get("error"):
+        return {"error": "xactions_unconfirmed", "uncertain": True}
+    if row["action_type"] in WRITE_TYPES:
+        tid = confirmed_tweet_id(confirmation.get("tweet_id"), row.get("target_tweet_id"))
+        if tid:
+            return {"tweet_id": tid}
+    elif confirmation.get("ok") is True:
+        return {"ok": True}
+    return {"error": "xactions_unconfirmed", "uncertain": True}
 
 
 def make_executor(cfg: dict):

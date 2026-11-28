@@ -5,7 +5,7 @@ package; not exercised by the offline tests. telegram is imported lazily so the 
 of the operator service and its tests run without the dependency.
 
 Commands: /status /pause /resume /mode /post /schedule /draft /edit /queue /stats
-/killswitch. Buttons: Approve / Hold / Drop (edit via /edit <id> <text>).
+/killswitch /reconcile. Buttons: Approve / Hold / Drop (edit via /edit <id> <text>).
 """
 from __future__ import annotations
 
@@ -46,13 +46,19 @@ async def cmd_status(update, context):
         return
     con = connect()
     try:
-        mode = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0]
+        mode, reason = con.execute(
+            "SELECT mode, breaker_reason FROM system_state WHERE id=1").fetchone()
+        unresolved = con.execute(
+            "SELECT id FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') "
+            "ORDER BY id LIMIT 1").fetchone()
         depth = con.execute(
             "SELECT COUNT(*) FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD')").fetchone()[0]
         s = stats.format_stats(stats.compute(con))
     finally:
         con.close()
-    await _reply(update, f"mode: {mode}\npending: {depth}\n\n{s}")
+    detail = f"\nbreaker: {reason}" if reason else ""
+    detail += f"\nunresolved action: #{unresolved[0]}" if unresolved else ""
+    await _reply(update, f"mode: {mode}{detail}\npending: {depth}\n\n{s}")
 
 
 async def cmd_pause(update, context):
@@ -72,11 +78,11 @@ async def cmd_resume(update, context):
         return
     con = connect()
     try:
-        scheduler.clear(con); con.commit()
+        ok = scheduler.clear(con); con.commit()
         queue_ops.touch_human(con)
     finally:
         con.close()
-    await _reply(update, "resumed (ACTIVE)")
+    await _reply(update, "resumed (ACTIVE)" if ok else "resolve the uncertain action before resuming")
 
 
 async def cmd_killswitch(update, context):
@@ -98,10 +104,10 @@ async def cmd_mode(update, context):
         return await _reply(update, "usage: /mode active|away")
     con = connect()
     try:
-        queue_ops.set_mode(con, arg); queue_ops.touch_human(con)
+        ok = queue_ops.set_mode(con, arg); queue_ops.touch_human(con)
     finally:
         con.close()
-    await _reply(update, f"mode: {arg}")
+    await _reply(update, f"mode: {arg}" if ok else "mode unchanged. Check /status before resuming.")
 
 
 async def cmd_post(update, context):
@@ -122,14 +128,46 @@ async def cmd_schedule(update, context):
     if not _authed(update):
         return
     if len(context.args) < 2:
-        return await _reply(update, "usage: /schedule <ISO-time> <text>")
+        return await _reply(update, "usage: /schedule 2026-12-01T14:00:00Z <text>")
     when, text = context.args[0], " ".join(context.args[1:])
     con = connect()
     try:
-        qid = queue_ops.enqueue_manual(con, text, scheduled_for=when); queue_ops.touch_human(con)
+        qid = queue_ops.enqueue_manual(con, text, scheduled_for=when)
+        queue_ops.touch_human(con)
+    except ValueError:
+        message = "Use an ISO time with a UTC offset, for example /schedule 2026-12-01T14:00:00Z text"
+    else:
+        message = f"scheduled original #{qid} for {when}"
     finally:
         con.close()
-    await _reply(update, f"scheduled original #{qid} for {when}")
+    await _reply(update, message)
+
+
+async def cmd_reconcile(update, context):
+    if not _authed(update):
+        return
+    args = context.args
+    if (len(args) < 2 or not args[0].isdigit() or args[1] not in ("sent", "unsent")
+            or len(args) > (3 if args[1] == "sent" else 2)):
+        return await _reply(update, "usage: /reconcile <id> sent [tweet_id] | /reconcile <id> unsent")
+    try:
+        qid = int(args[0])
+        if not 0 < qid < 2**63:
+            raise ValueError
+    except ValueError:
+        return await _reply(update, "invalid queue item ID")
+    con = connect()
+    try:
+        ok = scheduler.reconcile(con, qid, args[1], args[2] if len(args) == 3 else None)
+        queue_ops.touch_human(con)
+    except ValueError as exc:
+        message = str(exc)
+    else:
+        message = (f"#{qid} recorded as {args[1]}. Use /resume when ready."
+                   if ok else f"#{qid} is not awaiting reconciliation")
+    finally:
+        con.close()
+    await _reply(update, message)
 
 
 async def cmd_draft(update, context):
@@ -213,7 +251,7 @@ def build_app(cfg: dict):
     for name, fn in [("status", cmd_status), ("pause", cmd_pause), ("resume", cmd_resume),
                      ("killswitch", cmd_killswitch), ("mode", cmd_mode), ("post", cmd_post),
                      ("schedule", cmd_schedule), ("draft", cmd_draft), ("edit", cmd_edit),
-                     ("queue", cmd_queue), ("stats", cmd_stats)]:
+                     ("queue", cmd_queue), ("stats", cmd_stats), ("reconcile", cmd_reconcile)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     return app

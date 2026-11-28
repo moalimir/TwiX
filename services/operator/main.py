@@ -19,19 +19,30 @@ from services.operator.executor import make_executor
 log = logging.getLogger("twix.operator")
 
 
+def _dispatch_tick(cfg: dict, executor, recover: bool) -> dict:
+    con = connect()
+    try:
+        con.execute("PRAGMA synchronous=FULL")
+        if recover and scheduler.recover_execution(con):
+            log.warning("Interrupted dispatch requires reconciliation")
+        return scheduler.dispatch_one(con, cfg, executor)
+    finally:
+        con.close()
+
+
 async def scheduler_loop(cfg: dict) -> None:
     executor = make_executor(cfg)
+    recover = True
     while True:
         res: dict = {}
-        con = connect()
         try:
-            res = scheduler.dispatch_one(con, cfg, executor)
+            res = await asyncio.to_thread(_dispatch_tick, cfg, executor, recover)
+            recover = False
             if res.get("status") not in ("idle", "paused"):
                 log.info("tick: %s", res)
-        except Exception as e:  # a dispatch bug must not kill the loop
-            log.exception("dispatch failed: %s", e)
-        finally:
-            con.close()
+        except Exception:
+            recover = True
+            log.exception("dispatch failed")
         if res.get("status") in ("executed", "dry_run"):
             lo, hi = cfg["budgets"]["active"]["cooldown_minutes"]   # inter-action cooldown
         else:

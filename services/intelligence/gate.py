@@ -159,22 +159,27 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
             continue
         cands = draft_fn(post, cfg)
         if not cands:
-            _log_gate(con, post, "no_draft")
+            with con:
+                _log_gate(con, post, "no_draft")
             continue
         chosen = next((c for c in cands if not lint(c, post, "reply", cfg, recent)), None)
         if chosen is None:
-            _log_gate(con, post, "rejected")        # all candidates failed Stage 1
+            with con:
+                _log_gate(con, post, "rejected")    # all candidates failed Stage 1
             continue
         cscore, inj_llm = critic_fn(chosen, post, cfg)
         tier = tier_for(cscore, cfg, away)
         if tier is None:
-            _log_gate(con, post, "rejected")        # critic discard
+            with con:
+                _log_gate(con, post, "rejected")    # critic discard
             continue
         inj = bool(inj_llm) or injection_flags(chosen, post)
         strategy = learn.pick_strategy(con, cfg)
-        if enqueue(con, post, chosen, "reply", tier, cscore, [], inj, now, cfg, strategy):
-            _log_gate(con, post, "enqueued")
+        with con:
+            queued = enqueue(con, post, chosen, "reply", tier, cscore, [], inj, now, cfg, strategy)
+            if queued:
+                _log_gate(con, post, "enqueued")
+        if queued:
             recent.append(chosen)
             enq += 1
-    con.commit()
     return enq
