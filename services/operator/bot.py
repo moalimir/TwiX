@@ -14,10 +14,10 @@ import os
 from contextlib import closing
 from datetime import datetime, timezone
 
-from services.common.db import connect
+from services.common.db import audit_healthy, connect
 from services.intelligence import gate
 from services.operator import queue_ops, review, scheduler, stats
-from services.operator.executor import confirmed_tweet_id
+from services.operator.executor import confirmed_tweet_id, live_enabled
 from services.operator.review import push_new_cards, review_chat_id
 
 log = logging.getLogger("twix.operator.bot")
@@ -27,9 +27,20 @@ def enabled() -> bool:
     return bool(os.environ.get("TELEGRAM_BOT_TOKEN"))
 
 
+def private_chat_id() -> int | None:
+    value = review_chat_id()
+    if value and len(value) <= 16 and value.isascii() and value.isdecimal():
+        chat_id = int(value)
+        if 0 < chat_id < 2**52 and str(chat_id) == value:
+            return chat_id
+    return None
+
+
 def _authed(update) -> bool:
-    cid = review_chat_id()
-    return cid is not None and update.effective_chat is not None and str(update.effective_chat.id) == cid
+    chat_id = private_chat_id()
+    chat, sender = update.effective_chat, update.effective_user
+    return (chat_id is not None and chat is not None and chat.type == "private"
+            and sender is not None and chat.id == sender.id == chat_id)
 
 
 def _operator(update) -> bool:
@@ -78,6 +89,7 @@ async def cmd_status(update, context):
                ORDER BY sampled_at DESC, id DESC LIMIT 1"""
         ).fetchone()
         caps = scheduler.remaining_caps(con, now, cfg, mode)
+        auditor_ready = audit_healthy(con, now)
         buffer = con.execute(
             """SELECT COUNT(*) FROM action_queue WHERE action_type='post' AND source='manual'
                AND status='APPROVED' AND scheduled_for IS NULL"""
@@ -91,6 +103,8 @@ async def cmd_status(update, context):
         lines.append(f"Breaker {reason}")
     if unresolved:
         lines.append(f"Unresolved action #{unresolved[0]}")
+    if live_enabled(cfg):
+        lines.append("Auditor health · " + ("fresh" if auditor_ready else "stale or unavailable"))
     labels = ("writes", "follows", "warm-ups", "unfollows")
     remaining = caps.values() if mode != "PAUSED" else (0, 0, 0, 0)
     lines.append("Remaining in 24h · " + " · ".join(f"{n} {name}" for name, n in zip(labels, remaining)))
@@ -103,7 +117,7 @@ async def cmd_pause(update, context):
         return
     con = connect()
     try:
-        scheduler.trip(con, "manual_pause")
+        scheduler.trip(con, "manual_pause", only_if_running=True)
         queue_ops.touch_human(con)
     finally:
         con.close()
@@ -113,24 +127,33 @@ async def cmd_pause(update, context):
 async def cmd_resume(update, context):
     if not _operator(update):
         return
-    con = connect()
-    try:
-        ok = scheduler.clear(con); con.commit()
-    finally:
-        con.close()
-    await _reply(update, "resumed (ACTIVE)" if ok else "resolve the uncertain action before resuming")
+    cfg = context.application.bot_data["cfg"]
+    with closing(connect()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if scheduler.visibility_unresolved(con):
+            message = "PAUSED. Wait for the auditor to confirm reply visibility before resuming."
+        elif live_enabled(cfg) and not audit_healthy(con, datetime.now(timezone.utc)):
+            message = "PAUSED. Wait for a successful auditor pass before resuming."
+        elif scheduler.clear(con):
+            message = "resumed (ACTIVE)"
+        else:
+            message = "resolve the uncertain action before resuming"
+    await _reply(update, message)
 
 
 async def cmd_killswitch(update, context):
     if not _authed(update):
         return
-    con = connect()
-    try:
-        scheduler.trip(con, "killswitch")
+    with closing(connect()) as con, con:
+        scheduler.trip(con, "killswitch", only_if_running=True)
+        pending = con.execute("SELECT id, status FROM action_queue "
+                              "WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') ORDER BY id LIMIT 1").fetchone()
         queue_ops.touch_human(con)
-    finally:
-        con.close()
-    await _reply(update, "PAUSED. New dispatches are blocked.")
+    message = "PAUSED. New dispatches are blocked."
+    if pending:
+        detail = "was already claimed and may still finish" if pending[1] == "EXECUTING" else "awaits reconciliation"
+        message += f" Action #{pending[0]} {detail}."
+    await _reply(update, message)
 
 
 async def cmd_mode(update, context):
@@ -361,6 +384,14 @@ async def on_button(update, context):
                                                   reply_markup=ForceReply())
 
 
+def log_polling_error(exc: Exception) -> None:
+    log.warning("Telegram polling failed (%s)", type(exc).__name__)
+
+
+async def _log_handler_error(_update, context) -> None:
+    log.warning("Telegram update handler failed (%s)", type(context.error).__name__)
+
+
 def build_app(cfg: dict):
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -376,4 +407,5 @@ def build_app(cfg: dict):
         app.add_handler(CommandHandler(name, fn, block=name != "draft"))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & filters.REPLY & ~filters.COMMAND, edit_reply))
+    app.add_error_handler(_log_handler_error)
     return app

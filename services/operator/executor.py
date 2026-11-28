@@ -4,6 +4,7 @@ Contract: `executor(row, cfg, con) -> dict` returning one of
   {"dry_run": True}             — logged to audit_log, no ledger, no write
   {"tweet_id": "<id>"}          — a content write was confirmed
   {"ok": True}                 — a non-content action was confirmed
+  {"blocked": "<reason>"}      — the launch guard refused to start the adapter
   {"error": "<reason>", "uncertain": bool} — failure or unknown outcome
 
 XActions is invoked as a configured CLI (subprocess); its exact command is
@@ -14,11 +15,24 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from datetime import datetime, timezone
 
+from services.common.db import audit_healthy
 from services.common.transport import failure_reason
 
 log = logging.getLogger("twix.operator.executor")
 WRITE_TYPES = ("reply", "quote", "post")
+
+
+def live_enabled(cfg: dict) -> bool:
+    return cfg["execution"].get("dry_run") is False
+
+
+def claim_can_launch(con, qid: int) -> bool:
+    return con.execute(
+        """SELECT 1 FROM action_queue WHERE id=? AND status='EXECUTING'
+           AND EXISTS (SELECT 1 FROM system_state WHERE id=1 AND mode!='PAUSED')""", (qid,),
+    ).fetchone() is not None
 
 
 def confirmed_tweet_id(value, target_id=None) -> str | None:
@@ -60,15 +74,27 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
     except (ValueError, KeyError, IndexError, AttributeError):
         return {"error": "xactions_invalid_command"}
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=xa.get("timeout", 120))
-    except subprocess.TimeoutExpired:
-        return {"error": "xactions_timeout", "uncertain": True}
+        with con:
+            # Order process creation against every SQLite pause, even from another service.
+            con.execute("BEGIN IMMEDIATE")
+            if not claim_can_launch(con, row["id"]):
+                return {"blocked": "paused"}
+            if not audit_healthy(con, datetime.now(timezone.utc)):
+                return {"blocked": "audit_stale"}
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except FileNotFoundError:
         return {"error": "xactions_not_installed"}
-    if out.returncode != 0:
-        return {"error": failure_reason(out.stderr or out.stdout) or "xactions_error", "uncertain": True}
+    with process:
+        try:
+            stdout, stderr = process.communicate(timeout=xa.get("timeout", 120))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            return {"error": "xactions_timeout", "uncertain": True}
+    if process.returncode != 0:
+        return {"error": failure_reason(stderr or stdout) or "xactions_error", "uncertain": True}
     try:
-        confirmation = json.loads(out.stdout)
+        confirmation = json.loads(stdout)
     except (TypeError, ValueError):
         return {"error": "xactions_unconfirmed", "uncertain": True}
     if not isinstance(confirmation, dict) or confirmation.get("ok") is False or confirmation.get("error"):
@@ -84,4 +110,4 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
 
 def make_executor(cfg: dict):
     """dry-run by default; live XActions only when execution.dry_run is false."""
-    return dry_run_execute if cfg["execution"].get("dry_run", True) else xactions_execute
+    return xactions_execute if live_enabled(cfg) else dry_run_execute

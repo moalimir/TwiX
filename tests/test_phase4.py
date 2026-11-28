@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from test_scheduler import CFG, LEDGER_FMT, NOW, _add, _con
 from services.auditor import audit, learn, main
-from services.operator import review, scheduler, stats
+from services.common.db import audit_healthy
+from services.operator import bot, review, scheduler, stats
 from services.operator.executor import make_executor
 
 
@@ -87,6 +88,65 @@ def test_visibility_cadence_and_breaker_alert(tmp_path):
             asyncio.run(review.push_breaker_alerts(app))
             asyncio.run(review.push_breaker_alerts(app))
         assert len(app.bot.sent) == 1 and "visibility fail" in app.bot.sent[0]["text"]
+        with con:
+            assert not scheduler.clear(con)
+        recovery = NOW + timedelta(hours=12, minutes=15)
+        assert not audit_healthy(con, recovery)
+        api.visible = True
+        asyncio.run(main.run_pass(api, con, cfg, recovery, tmp_path / "persona.md"))
+        assert api.calls == 3 and audit_healthy(con, recovery)
+        with con:
+            assert scheduler.clear(con)
+
+
+def test_killswitch_blocks_a_delayed_launch(tmp_path):
+    with closing(_con(tmp_path)) as con:
+        qid = _add(con, target_tweet_id="100")
+        replies = []
+
+        async def reply(text):
+            replies.append(text)
+
+        update = Obj(effective_chat=Obj(id=7, type="private"), effective_user=Obj(id=7),
+                     effective_message=Obj(reply_text=reply))
+        real_check = scheduler.claim_can_launch
+
+        def turn_off(db, claim_id):
+            assert not db.in_transaction and claim_id == qid
+            with patch.object(bot, "review_chat_id", return_value="7"), patch.object(
+                bot, "connect", side_effect=lambda: sqlite3.connect(tmp_path / "state.db"),
+            ):
+                asyncio.run(bot.cmd_killswitch(update, None))
+            return real_check(db, claim_id)
+
+        with patch.object(scheduler, "claim_can_launch", side_effect=turn_off), patch.object(
+            scheduler, "_record_execution",
+        ) as save:
+            result = scheduler.dispatch_one(con, CFG, make_executor(CFG), NOW)
+            assert result == {"status": "paused"}
+            save.assert_not_called()
+        assert f"Action #{qid} was already claimed" in replies[0]
+        assert con.execute("SELECT status FROM action_queue WHERE id=?", (qid,)).fetchone()[0] == "APPROVED"
+        assert con.execute("SELECT COUNT(*) FROM audit_log WHERE kind='dry_run'").fetchone()[0] == 0
+
+
+def test_live_requires_fresh_auditor_pass(tmp_path):
+    cfg = deepcopy(CFG)
+    cfg["execution"]["dry_run"] = False
+    with closing(_con(tmp_path)) as con:
+        qid = _add(con, target_tweet_id="100")
+        with con:
+            audit.record_audit(con, "audit_health", "ok", NOW - timedelta(minutes=31))
+        with patch.object(scheduler, "_record_execution") as save:
+            assert scheduler.dispatch_one(con, cfg, lambda *_: {"tweet_id": "101"}, NOW) == {"status": "audit_stale"}
+            save.assert_not_called()
+        assert tuple(con.execute("SELECT mode,breaker_reason FROM system_state").fetchone()) == ("PAUSED", "audit_stale")
+        assert con.execute("SELECT status FROM action_queue WHERE id=?", (qid,)).fetchone()[0] == "APPROVED"
+        asyncio.run(main.run_pass(object(), con, cfg, NOW, tmp_path / "persona.md"))
+        assert audit_healthy(con, NOW)
+        with con:
+            assert scheduler.clear(con)
+        assert scheduler.dispatch_one(con, cfg, lambda *_: {"tweet_id": "101"}, NOW)["status"] == "executed"
 
 
 def test_auditor_fails_closed_on_rate_limit(tmp_path):
@@ -103,6 +163,7 @@ def test_auditor_fails_closed_on_rate_limit(tmp_path):
         asyncio.run(main.run_pass(Burner(), con, cfg, NOW, tmp_path / "persona.md"))
         assert tuple(con.execute("SELECT mode,breaker_reason FROM system_state").fetchone()) == ("PAUSED", "http_429")
         assert con.execute("SELECT result FROM audit_log WHERE kind='breaker'").fetchone()[0] == "http_429"
+        assert not audit_healthy(con, NOW)
 
 
 def test_outcome_stages_reach_and_missing_observations(tmp_path):
@@ -118,11 +179,13 @@ def test_outcome_stages_reach_and_missing_observations(tmp_path):
                 return Obj(likeCount=0, replyCount=0, retweetCount=0, quoteCount=0)
 
         cfg = deepcopy(CFG)
-        assert asyncio.run(audit.sample_due(Burner(), con, cfg, NOW)) == {"sampled": 4, "reach_decayed": True}
+        assert asyncio.run(audit.sample_due(Burner(), con, cfg, NOW)) == {
+            "sampled": 4, "reach_decayed": True, "unavailable": False}
         seen = dict(con.execute("SELECT executed_tweet_id,sample_stage FROM outcomes"))
         assert seen == {"100": "1h", "101": "1h", "102": "1h", "103": "24h"}
         assert con.execute("SELECT breaker_reason FROM system_state").fetchone()[0] == "reach_decay"
-        assert asyncio.run(audit.sample_due(Burner(), con, cfg, NOW)) == {"sampled": 0, "reach_decayed": False}
+        assert asyncio.run(audit.sample_due(Burner(), con, cfg, NOW)) == {
+            "sampled": 0, "reach_decayed": False, "unavailable": False}
         assert con.execute("SELECT COUNT(*) FROM audit_log WHERE kind='breaker'").fetchone()[0] == 1
 
 
@@ -205,7 +268,8 @@ def test_policy_changes_play_mix_and_freshness_with_mature_evidence(tmp_path):
 if __name__ == "__main__":
     from tempfile import TemporaryDirectory
 
-    for test in (test_visibility_cadence_and_breaker_alert, test_auditor_fails_closed_on_rate_limit,
+    for test in (test_visibility_cadence_and_breaker_alert, test_killswitch_blocks_a_delayed_launch,
+                 test_live_requires_fresh_auditor_pass, test_auditor_fails_closed_on_rate_limit,
                  test_outcome_stages_reach_and_missing_observations,
                  test_follower_history_and_partial_followback_scan, test_policy_changes_play_mix_and_freshness_with_mature_evidence):
         with TemporaryDirectory() as path:

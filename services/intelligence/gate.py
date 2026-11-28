@@ -217,6 +217,11 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
         if result is not None and _recent(con) != recent:
             return None
         con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)", (tweet_id, decision))
+        con.executemany(
+            "INSERT INTO audit_log (kind, tweet_id, result) VALUES ('critic_decision', ?, ?)",
+            ((tweet_id, "rejected" if {"critic_rejected", "injection"}.intersection(r.flags) else "accepted")
+             for r in assessments if r.critic_score is not None),
+        )
         if failures:
             con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES (?, ?, ?)",
                         ("gate_injection" if injected and not rejected else "gate_rejection",

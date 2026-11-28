@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,3 +32,12 @@ def connect(db_path: Path = DB_PATH) -> sqlite3.Connection:
 def mode(con: sqlite3.Connection) -> str:
     """Current operating mode: ACTIVE | AWAY | PAUSED."""
     return con.execute("SELECT mode FROM system_state WHERE id = 1").fetchone()["mode"]
+
+
+def audit_healthy(con: sqlite3.Connection, now: datetime) -> bool:
+    stamp = now.isoformat()
+    row = con.execute(
+        """SELECT result='ok' AND datetime(sampled_at) BETWEEN datetime(?, '-30 minutes') AND datetime(?)
+           FROM audit_log WHERE kind='audit_health' ORDER BY id DESC LIMIT 1""", (stamp, stamp),
+    ).fetchone()
+    return bool(row and row[0])

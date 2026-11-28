@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from services.operator.scheduler import BUDGET_TYPES, trip
+from services.operator.scheduler import BUDGET_TYPES, trip, visibility_unresolved
 
 log = logging.getLogger("twix.auditor")
 
@@ -78,16 +78,13 @@ def audit_due(con, kind: str, now: datetime, interval: timedelta) -> bool:
 # ---- non-execution breakers ------------------------------------------------
 
 def critic_reject_rate(con: sqlite3.Connection, now: datetime, window_h: int = 24) -> float:
-    """rejected / (enqueued + rejected) over the window, from gate decision logs."""
+    """Fraction of scored critic decisions that rejected a candidate in the window."""
     since = (now - timedelta(hours=window_h)).strftime(LEDGER_FMT)
-    rej = con.execute(
-        "SELECT COUNT(*) FROM audit_log WHERE kind='gate' AND result='rejected' AND sampled_at>=?",
-        (since,)).fetchone()[0]
-    enq = con.execute(
-        "SELECT COUNT(*) FROM audit_log WHERE kind='gate' AND result='enqueued' AND sampled_at>=?",
-        (since,)).fetchone()[0]
-    total = rej + enq
-    return rej / total if total else 0.0
+    return con.execute(
+        """SELECT AVG(result = 'rejected') FROM audit_log
+           WHERE kind='critic_decision' AND result IN ('accepted','rejected') AND sampled_at BETWEEN ? AND ?""",
+        (since, now.strftime(LEDGER_FMT)),
+    ).fetchone()[0] or 0.0
 
 
 def injection_count(con: sqlite3.Connection, now: datetime, window_h: int = 24) -> int:
@@ -146,7 +143,7 @@ async def audit_visibility(api, con, cfg, now: datetime | None = None) -> dict:
     """Audit the latest confirmed replies at the configured number of checks per day."""
     now = now or datetime.now(timezone.utc)
     per_day = cfg.get("audit", {}).get("visibility_per_day", 2)
-    if not audit_due(con, "visibility_run", now, timedelta(days=1) / per_day):
+    if not visibility_unresolved(con) and not audit_due(con, "visibility_run", now, timedelta(days=1) / per_day):
         return {"ok": True, "checked": 0}
     recent = con.execute(
         """SELECT target_tweet_id, executed_tweet_id FROM execution_ledger
@@ -179,12 +176,14 @@ async def sample_due(api, con, cfg, now: datetime | None = None) -> dict:
     if not 0 < early < late - 60:
         raise ValueError("Invalid outcome sample ages")
     n = 0
+    unavailable = False
     for tid, atype, stage in due_for_sampling(con, now, (("1h", early), ("24h", late))):
         metrics = await fetch_metrics(api, tid)
         with con:
             if metrics:
                 n += record_outcome(con, tid, atype, metrics, stage, now)
             else:
+                unavailable = True
                 record_audit(con, "outcome", "unavailable", now, tid)
                 trip(con, "outcome_unavailable", only_if_running=True)
     run = cfg.get("audit", {}).get("reach_zero_run", 3)
@@ -212,7 +211,7 @@ async def sample_due(api, con, cfg, now: datetime | None = None) -> dict:
             else:
                 record_audit(con, "reach", evidence, now)
                 trip(con, "reach_decay", only_if_running=True)
-    return {"sampled": n, "reach_decayed": decayed}
+    return {"sampled": n, "reach_decayed": decayed, "unavailable": unavailable}
 
 
 async def sample_followers(api, con, cfg, now: datetime) -> int:

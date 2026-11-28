@@ -28,11 +28,11 @@ def _maybe_trip(con, reason: str) -> None:
 
 
 async def run_pass(api, con, cfg, now: datetime, persona_path=learn.PERSONA_LEARNED) -> None:
-    reason = audit.evaluate_breakers(con, cfg, now)
-    if reason:
-        _maybe_trip(con, reason)
     timeout = cfg.get("audit", {}).get("read_timeout_seconds", 120)
     try:
+        reason = audit.evaluate_breakers(con, cfg, now)
+        if reason:
+            _maybe_trip(con, reason)
         visible = await asyncio.wait_for(audit.audit_visibility(api, con, cfg, now), timeout)
         sampled = await asyncio.wait_for(audit.sample_due(api, con, cfg, now), timeout)
         followed_back = await asyncio.wait_for(audit.sample_followers(api, con, cfg, now), timeout)
@@ -40,9 +40,13 @@ async def run_pass(api, con, cfg, now: datetime, persona_path=learn.PERSONA_LEAR
         reason = failure_reason(exc) or "audit_unavailable"
         with con:
             audit.record_audit(con, "audit_error", reason, now)
+            audit.record_audit(con, "audit_health", "failed", now)
             scheduler.trip(con, reason, only_if_running=True)
         log.warning("Audit read failed (%s)", reason)
         return
+    healthy = not reason and visible["ok"] and not sampled["reach_decayed"] and not sampled["unavailable"]
+    with con:
+        audit.record_audit(con, "audit_health", "ok" if healthy else "failed", now)
     learn.refresh_persona(con, cfg, path=persona_path, now=now)
     log.info("Audit done — visibility=%d sampled=%d follow-back checks=%d",
              visible["checked"], sampled["sampled"], followed_back)
@@ -54,6 +58,8 @@ async def run_once(cfg: dict) -> None:
         try:
             api = make_api()
         except Exception as exc:
+            with con:
+                audit.record_audit(con, "audit_health", "failed", datetime.now(timezone.utc))
             _maybe_trip(con, failure_reason(exc) or "burner_unavailable")
             return
         await run_pass(api, con, cfg, datetime.now(timezone.utc))

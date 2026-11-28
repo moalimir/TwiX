@@ -62,11 +62,22 @@ def test_due_and_record(tmp_path: Path) -> None:
 
 def test_breakers(tmp_path: Path) -> None:
     con = _con(tmp_path)
-    for _ in range(3):
-        con.execute("INSERT INTO audit_log (kind, result) VALUES ('gate','rejected')")
-    con.execute("INSERT INTO audit_log (kind, result) VALUES ('gate','enqueued')")
-    con.commit()
+    with con:
+        for _ in range(3):
+            audit.record_audit(con, "gate", "rejected", NOW)
+        audit.record_audit(con, "gate", "enqueued", NOW)
+    assert audit.critic_reject_rate(con, NOW) == 0.0
+    assert audit.evaluate_breakers(con, CFG, NOW) is None
+
+    with con:
+        for _ in range(3):
+            audit.record_audit(con, "critic_decision", "rejected", NOW)
+        audit.record_audit(con, "critic_decision", "accepted", NOW - timedelta(hours=24))
+        audit.record_audit(con, "critic_decision", "rejected", NOW - timedelta(hours=25))
+        audit.record_audit(con, "critic_decision", "rejected", NOW + timedelta(hours=1))
+        audit.record_audit(con, "critic_decision", "unavailable", NOW)
     assert audit.critic_reject_rate(con, NOW) == 0.75
+    assert audit.evaluate_breakers(con, CFG, NOW) == "critic_reject_rate"
     for _ in range(4):
         con.execute("INSERT INTO action_queue (action_type, autonomy_tier, injection_flag) VALUES ('reply',3,1)")
     con.commit()

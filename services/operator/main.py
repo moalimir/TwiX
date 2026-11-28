@@ -1,20 +1,21 @@
 """twix-operator: control bot (Telegram) + scheduler/dispatcher.
 
 The ONLY privileged process — the sole invoker of the executor (dry-run by default,
-XActions when live). Runs the scheduler loop and, when a token is set, the Telegram
-bot concurrently.
+XActions when live). Validates the private Telegram review chat before starting
+live dispatch. Dry-run dispatch can run without Telegram.
 Run (dev):  python -m services.operator.main
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 
 from services.common.config import settings
 from services.common.db import connect
 from services.operator import bot, scheduler
-from services.operator.executor import make_executor
+from services.operator.executor import live_enabled, make_executor
 from services.operator.review import push_breaker_alerts
 
 log = logging.getLogger("twix.operator")
@@ -57,38 +58,65 @@ async def notify_loop(app, cfg: dict) -> None:
             log.warning("Breaker alert delivery failed (%s)", type(exc).__name__)
         try:
             await bot.push_new_cards(app, cfg)
-        except Exception as e:
-            log.exception("notify failed: %s", e)
+        except Exception as exc:
+            log.warning("Telegram notification failed (%s)", type(exc).__name__)
         await asyncio.sleep(20)
 
 
 async def run() -> None:
     cfg = settings()
-    tasks = [asyncio.create_task(scheduler_loop(cfg))]
-    app = None
-    if bot.enabled():
-        app = bot.build_app(cfg)
-        await app.initialize()
-        await app.start()
-        await app.updater.start_polling()
-        tasks.append(asyncio.create_task(notify_loop(app, cfg)))
-        log.info("telegram bot started")
-    else:
-        log.warning("TELEGRAM_BOT_TOKEN unset — bot disabled, running scheduler only")
+    chat_id = bot.private_chat_id()
+    if not bot.enabled() or chat_id is None:
+        if live_enabled(cfg):
+            raise SystemExit("Live dispatch requires TELEGRAM_BOT_TOKEN and a private TELEGRAM_CHAT_ID")
+        log.warning("Telegram configuration incomplete, running dry-run scheduler only")
+        await scheduler_loop(cfg)
+        return
+
+    phase = "initialization"
     try:
-        await asyncio.gather(*tasks)
-    finally:
-        if app is not None:
-            await app.updater.stop()
-            await app.stop()
-            await app.shutdown()
+        app = bot.build_app(cfg)
+        async with app:
+            tasks = []
+            try:
+                phase = "private chat validation"
+                chat = await app.bot.get_chat(chat_id)
+                if chat.id != chat_id or chat.type != "private":
+                    raise SystemExit("TELEGRAM_CHAT_ID must identify the bot's private operator chat")
+                phase = "polling startup"
+                await app.start()
+                await app.updater.start_polling(error_callback=bot.log_polling_error)
+                log.info("Telegram bot started")
+                phase = "operator runtime"
+                tasks = [asyncio.create_task(scheduler_loop(cfg)), asyncio.create_task(notify_loop(app, cfg))]
+                await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                try:
+                    if app.updater.running:
+                        await app.updater.stop()
+                finally:
+                    if app.running:
+                        await app.stop()
+    except Exception as exc:
+        raise SystemExit(f"Telegram {phase} failed ({type(exc).__name__})") from None
+
+
+class _OperatorLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        return message.replace(token, "[redacted]") if token else message
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(_OperatorLogFormatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     asyncio.run(run())
 
 

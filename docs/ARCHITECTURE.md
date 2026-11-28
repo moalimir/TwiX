@@ -105,7 +105,7 @@ Polls on jittered 3–5 minute intervals. Claims occur within configured local w
 3. Check waking hours and the durable cooldown. Promote an eligible Tier 2 item only when auto-release is enabled, the stricter AWAY threshold is met when applicable, the injection flag is clear, and its veto window has elapsed since confirmed card delivery.
 4. Compute rolling 24-hour usage from `execution_ledger` for content writes, follows, combined likes and bookmarks, and unfollows. Skip a capped bucket when another can dispatch.
 5. Claim **at most one** ready action (`APPROVED` or `AUTO_RELEASED`) as `EXECUTING`. Check mode, timestamps, and caps and commit the claim in one SQLite write transaction.
-6. Invoke XActions outside the transaction. While the call is in flight, a second scheduler tick skips dispatch. Pause and kill-switch commands can update the mode while the scheduler waits. The next tick observes the pause.
+6. Recheck the claim, mode, and auditor health under SQLite's write lock before starting XActions. Release the lock as soon as the process starts. Pause and kill-switch commands can update the mode while the scheduler waits, and a second scheduler tick skips dispatch. The kill switch reports any claimed action that may still finish.
 7. On confirmed success, append to `execution_ledger` and mark the row `EXECUTED` in one transaction. A definite pre-send failure marks it `FAILED` and pauses execution. An unknown outcome, including an `EXECUTING` row left over when the sole operator process restarts, moves to `EXECUTION_UNKNOWN` and pauses for reconciliation.
 8. Persist the mode-specific randomized cooldown with the confirmed or dry-run result so a restart preserves pacing.
 
@@ -122,8 +122,9 @@ The configured CLI adapter must exit successfully and print one JSON object to s
 
 ### 3.6 Auditor (timer)
 
-- Every 12 hours a burner checks the public parent threads of the two most recent confirmed replies. Absence from the returned replies trips the breaker. Public results do not establish why a reply is missing.
+- Every 12 hours a burner checks the public parent threads of the two most recent confirmed replies. Absence from the returned replies trips the breaker. The auditor retries failed visibility on the next pass, and a successful check is required before resuming. Public results do not establish why a reply is missing.
 - Every 15 minutes the auditor looks for due outcome samples from the confirmed execution ledger. It records public engagement near 1h and 24h, with up to an hour for each stage, and leaves missed windows unmeasured. A run of zero 1h engagement on replies in active threads trips the reach breaker. Missing observations interrupt that run.
+- Live dispatch requires a successful most recent auditor pass within 30 minutes.
 - Daily public follower snapshots support net follower change and follow-back checks after 14 days. Only a complete public follower scan establishes a negative follow-back. A partial scan can confirm a positive match.
 - Weekly persona refresh promotes measured winners into the learned few-shot file. Adaptive play selection requires opt-in and a minimum number of mature outcomes. It chooses among actually eligible plays and can adjust mix and freshness within the configured ceiling.
 
@@ -218,7 +219,7 @@ Set `system_state=PAUSED` and persist `breaker_reason` with a durable event. The
 1. Cloudflare challenge, HTTP 403/429, expired session, or unavailable burner on a required read.
 2. Failed visibility audit.
 3. Failed reach-decay audit or unavailable engagement on a due sample.
-4. Critic rejection rate >60% over 24h, or repeated near-duplicate queued drafts.
+4. Critic rejection rate >60% of scored candidate verdicts over 24h, or repeated near-duplicate queued drafts. A scored injection verdict counts as a critic rejection and feeds the injection breaker.
 5. Injection-flag spike.
 6. Budget-ledger anomaly attempting to exceed a hard ceiling.
 

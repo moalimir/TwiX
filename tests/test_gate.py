@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import init_db
+from services.auditor import audit
 from services.auditor.learn import GrowthPolicy
 from services.intelligence import critic, gate, llm
 from services.intelligence.drafter import Draft
@@ -231,6 +232,7 @@ def test_labelled_failures_have_no_publishable_content(tmp_path: Path) -> None:
     assert set(json.loads(saved["linter_flags"])) == {
         "dup_thread", "off_topic", "ungrounded", "high_report_risk", "high_show_less_risk",
     }
+    assert audit.critic_reject_rate(con, datetime.now(timezone.utc)) == 0.0
 
 
 def test_cosine_blocks_paraphrases_of_ledger_content(tmp_path: Path) -> None:
@@ -319,6 +321,32 @@ def test_critic_fallback_uses_author_engagement_on_ties(tmp_path: Path) -> None:
     assert tuple(row) == (QUOTE, 8.7, None, 2)
 
 
+def test_critic_logs_scored_candidate_decisions(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    _insert_post(con)
+    drafts = [Draft("reply", (text,)) for text in (
+        GOOD, QUOTE, "Use a bounded executor to keep unrelated workloads from sharing a queue.",
+        "Check the queue depth after the traffic passes the concurrency limit.",
+        "Long-running callbacks can hide delays in a shared execution queue.",
+    )]
+    cfg = {**CFG, "gate": {**CFG["gate"], "critic_enabled": True}}
+    grades = dict(specificity=8, novelty=8, cadence=8, grounding=8)
+    verdicts = [json.dumps(dict(grades, overall=score, injection_suspected=injected))
+                for score, injected in ((8.7, False), (6.0, False), (8.4, True))]
+    verdicts.extend((None, '{"injection_suspected":true}'))
+    with patch.object(critic.llm, "complete", side_effect=verdicts):
+        assert gate.process_new(con, cfg, draft_fn=lambda *_: drafts, **FAKE) == 1
+
+    assert con.execute("SELECT content FROM action_queue").fetchone()[0] == GOOD
+    decisions = con.execute("SELECT result FROM audit_log WHERE kind='critic_decision' ORDER BY id")
+    assert [row[0] for row in decisions] == ["accepted", "rejected", "rejected"]
+    now = datetime.now(timezone.utc)
+    assert audit.critic_reject_rate(con, now) == 2 / 3
+    assert audit.injection_count(con, now) == 1
+    assert audit.evaluate_breakers(con, cfg, now) == "critic_reject_rate"
+    con.close()
+
+
 def test_ideation_routes_originals_and_keeps_threads_in_review(tmp_path: Path) -> None:
     con = _con(tmp_path)
     parts = ("Measure saturation with an open-loop load generator.",
@@ -403,7 +431,7 @@ if __name__ == "__main__":
                  test_labelled_failures_have_no_publishable_content, test_cosine_blocks_paraphrases_of_ledger_content,
                  test_gate_defers_if_history_changes_during_screen, test_gate_uses_current_mode_and_starts_veto_when_saved,
                  test_missing_required_checks_retry_without_queueing, test_critic_fallback_uses_author_engagement_on_ties,
-                 test_ideation_routes_originals_and_keeps_threads_in_review):
+                 test_critic_logs_scored_candidate_decisions, test_ideation_routes_originals_and_keeps_threads_in_review):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))
     print("all gate tests passed")

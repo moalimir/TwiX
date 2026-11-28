@@ -1,28 +1,52 @@
 """Offline confirmation checks for the live CLI adapter."""
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.operator.executor import xactions_execute
+from services.operator.executor import dry_run_execute, make_executor, xactions_execute
 
 CFG = {"execution": {"xactions": {"command": ["adapter", "{action}", "{content}", "{target}"]}}}
-REPLY = {"action_type": "reply", "content": "specific reply", "target_tweet_id": "123"}
+REPLY = {"id": 1, "action_type": "reply", "content": "specific reply", "target_tweet_id": "123"}
+
+
+def _connection():
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE system_state (id INTEGER, mode TEXT);
+        CREATE TABLE action_queue (id INTEGER, status TEXT);
+        CREATE TABLE audit_log (id INTEGER, kind TEXT, result TEXT, sampled_at TEXT);
+        INSERT INTO system_state VALUES (1, 'ACTIVE');
+        INSERT INTO action_queue VALUES (1, 'EXECUTING');
+        INSERT INTO audit_log VALUES (1, 'audit_health', 'ok', datetime('now'));
+    """)
+    return con
 
 
 def _execute(row, *, stdout="", stderr="", returncode=0):
-    with patch("services.operator.executor.subprocess.run", return_value=SimpleNamespace(
-            stdout=stdout, stderr=stderr, returncode=returncode)) as run:
-        result = xactions_execute(row, CFG, None)
+    process = MagicMock(returncode=returncode)
+    with closing(_connection()) as con:
+        def start(*_args, **_kwargs):
+            assert con.in_transaction
+            return process
+
+        def communicate(*, timeout):
+            assert not con.in_transaction and timeout == 120
+            return stdout, stderr
+
+        process.communicate.side_effect = communicate
+        with patch("services.operator.executor.subprocess.Popen", side_effect=start) as popen:
+            result = xactions_execute({"id": 1, **row}, CFG, con)
     target_key = "target_user_id" if row["action_type"] in ("follow", "unfollow") else "target_tweet_id"
-    run.assert_called_once_with(
+    popen.assert_called_once_with(
         ["adapter", row["action_type"], row.get("content") or "", row.get(target_key) or ""],
-        capture_output=True, text=True, timeout=120,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     return result
 
@@ -47,27 +71,52 @@ def test_failure_classification():
     assert _execute(REPLY, stderr="HTTP 429", returncode=1) == {
         "error": "http_429", "uncertain": True,
     }
-    with patch("services.operator.executor.subprocess.run", side_effect=subprocess.TimeoutExpired("adapter", 120)):
-        assert xactions_execute(REPLY, CFG, None) == {"error": "xactions_timeout", "uncertain": True}
-    with patch("services.operator.executor.subprocess.run", side_effect=FileNotFoundError):
-        assert xactions_execute(REPLY, CFG, None) == {"error": "xactions_not_installed"}
+    process = MagicMock()
+    process.communicate.side_effect = subprocess.TimeoutExpired("adapter", 120)
+    with closing(_connection()) as con:
+        with patch("services.operator.executor.subprocess.Popen", return_value=process):
+            assert xactions_execute(REPLY, CFG, con) == {"error": "xactions_timeout", "uncertain": True}
+        process.kill.assert_called_once()
+        process.wait.assert_called_once()
+        with patch("services.operator.executor.subprocess.Popen", side_effect=FileNotFoundError):
+            assert xactions_execute(REPLY, CFG, con) == {"error": "xactions_not_installed"}
 
 
 def test_invalid_command_rejected_before_launch():
     for command in ("adapter {action}", ["adapter", "{missing}"], ["adapter", "{}"]):
         cfg = {"execution": {"xactions": {"command": command}}}
-        with patch("services.operator.executor.subprocess.run") as run:
+        with patch("services.operator.executor.subprocess.Popen") as popen:
             assert xactions_execute(REPLY, cfg, None) == {"error": "xactions_invalid_command"}
-            run.assert_not_called()
+            popen.assert_not_called()
+
+
+def test_launch_rechecks_pause_and_audit_health():
+    with closing(_connection()) as con, patch("services.operator.executor.subprocess.Popen") as popen:
+        with con:
+            con.execute("UPDATE system_state SET mode='PAUSED'")
+        assert xactions_execute(REPLY, CFG, con) == {"blocked": "paused"}
+        with con:
+            con.execute("UPDATE system_state SET mode='ACTIVE'")
+            con.execute("UPDATE audit_log SET sampled_at=datetime('now','-1 hour')")
+        assert xactions_execute(REPLY, CFG, con) == {"blocked": "audit_stale"}
+        popen.assert_not_called()
+
+
+def test_live_exec_requires_boolean_false():
+    assert make_executor({"execution": {"dry_run": False}}) is xactions_execute
+    assert make_executor({"execution": {}}) is dry_run_execute
+    for value in (None, True, 0, "false", ""):
+        assert make_executor({"execution": {"dry_run": value}}) is dry_run_execute
 
 
 def test_subprocess_adapter_contract():
     script = "import json, sys\nassert sys.argv[1:] == ['follow', '456']\nprint(json.dumps(dict(ok=True)))"
     cfg = {"execution": {"xactions": {"command": [sys.executable, "-c", script, "{action}", "{target}"]}}}
-    assert xactions_execute({"action_type": "follow", "target_user_id": "456"}, cfg, None) == {"ok": True}
-    with patch("services.operator.executor.subprocess.run") as run:
-        assert xactions_execute({"action_type": "follow"}, cfg, None) == {"error": "xactions_invalid_target"}
-        run.assert_not_called()
+    with closing(_connection()) as con:
+        assert xactions_execute({"id": 1, "action_type": "follow", "target_user_id": "456"}, cfg, con) == {"ok": True}
+        with patch("services.operator.executor.subprocess.Popen") as popen:
+            assert xactions_execute({"action_type": "follow"}, cfg, con) == {"error": "xactions_invalid_target"}
+            popen.assert_not_called()
 
 
 if __name__ == "__main__":
@@ -75,5 +124,7 @@ if __name__ == "__main__":
     test_non_content_confirmation()
     test_failure_classification()
     test_invalid_command_rejected_before_launch()
+    test_launch_rechecks_pause_and_audit_health()
+    test_live_exec_requires_boolean_false()
     test_subprocess_adapter_contract()
     print("all executor tests passed")

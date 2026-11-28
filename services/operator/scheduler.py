@@ -11,7 +11,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
-from services.operator.executor import WRITE_TYPES, confirmed_tweet_id
+from services.common.db import audit_healthy
+from services.operator.executor import WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled
 from services.operator.queue_ops import parse_queue_time, propose_due_unfollow, relationship_ready
 from services.operator.timing import audience_hour, effective_mode, evergreen, local_time, veto_deadline, waking_hour
 
@@ -40,7 +41,19 @@ def trip(con: sqlite3.Connection, reason: str, *, only_if_running: bool = False)
     return cur.rowcount == 1
 
 
+def visibility_unresolved(con: sqlite3.Connection) -> bool:
+    latest = con.execute(
+        """SELECT result FROM audit_log WHERE kind='visibility_run'
+           OR (kind='breaker' AND result='visibility_fail') ORDER BY id DESC LIMIT 1"""
+    ).fetchone()
+    if latest is None:
+        latest = con.execute("SELECT breaker_reason FROM system_state WHERE id=1").fetchone()
+    return bool(latest and latest[0] == "visibility_fail")
+
+
 def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
+    if visibility_unresolved(con):
+        return False
     cur = con.execute(
         """UPDATE system_state SET mode=?, away_automatic=0, breaker_reason=NULL, updated_at=datetime('now')
            WHERE id=1 AND NOT EXISTS (
@@ -225,6 +238,10 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         mode = effective_mode(con, now, cfg)
         if mode == "PAUSED":
             return {"status": "paused"}
+        live = live_enabled(cfg)
+        if live and not audit_healthy(con, now):
+            trip(con, "audit_stale")
+            return {"status": "audit_stale"}
         if mode == "AWAY":
             con.execute("UPDATE system_state SET mode='AWAY', away_automatic=1 WHERE id=1 AND mode='ACTIVE'")
         if con.execute(
@@ -269,7 +286,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
                 return False
             if action == "follow" and row["autonomy_tier"] not in (2, 3):
                 return False
-            if row["autonomy_tier"] == 1 and not cfg["execution"].get("dry_run", True) and not content.get("tier1_live_enabled"):
+            if row["autonomy_tier"] == 1 and live and not content.get("tier1_live_enabled"):
                 return False
             if row["status"] == "AUTO_RELEASED" and require_delivery:
                 receipt = con.execute(
@@ -303,6 +320,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
                     (learn.strategy_for(row["action_type"], row["content"]), row["id"]))
 
     qid = row["id"]
+    restore_status = row["status"]
     row["status"] = "EXECUTING"
 
     def record_cooldown():
@@ -316,7 +334,13 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
 
     try:
         with con:
-            result = executor(row, cfg, con)
+            result = executor(row, cfg, con) if claim_can_launch(con, qid) else {"blocked": "paused"}
+            if blocked := result.get("blocked"):
+                con.execute("UPDATE action_queue SET status=? WHERE id=? AND status='EXECUTING'",
+                            (restore_status, qid))
+                if blocked == "audit_stale":
+                    trip(con, blocked, only_if_running=True)
+                return {"status": blocked}
             if result.get("dry_run"):
                 con.execute("UPDATE action_queue SET status='DRY_RUN' WHERE id=?", (qid,))
                 record_cooldown()

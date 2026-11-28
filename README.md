@@ -82,7 +82,9 @@ checkpoint and viewer-history inputs are unavailable.
 
 Run the idempotent schema upgrade with `python scripts/init_db.py` before
 starting an existing installation. Configure the Telegram bot token and numeric
-chat ID in your local environment, then start `python -m services.operator.main`.
+ID of your private chat with the bot in your local environment, then start
+`python -m services.operator.main`. Live dispatch waits for the bot to validate
+that chat and start polling.
 Keep `execution.dry_run: true` and the database auto-release switch off.
 
 - Queue a draft with `/post`, then use its card to edit, hold, approve, or drop it.
@@ -116,7 +118,9 @@ or enable `twix-auditor.timer` on Linux. The auditor checks the two most recent
 confirmed replies every 12 hours and polls for 1-hour and 24-hour engagement
 samples every 15 minutes. A missed sampling window leaves that observation
 unknown. When a breaker pauses the scheduler, the operator retries the Telegram
-alert until delivery succeeds. Check `/status` before issuing `/resume`.
+alert until delivery succeeds. Live dispatch requires the latest auditor pass
+to be successful and at most 30 minutes old. After a visibility breaker, the
+auditor retries on its next pass. `/resume` requires a passing visibility check.
 
 `/stats` shows rolling action spend, follow-back among confirmed follows checked
 after 14 days, replies with engagement at 24 hours, and net follower change

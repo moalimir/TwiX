@@ -98,7 +98,8 @@ def test_telegram_review_dry_run(tmp_path):
         async def answer(text):
             messages.append((text, {}))
 
-        update = Obj(effective_chat=Obj(id=7), effective_message=Obj(reply_text=reply))
+        update = Obj(effective_chat=Obj(id=7, type="private"), effective_user=Obj(id=7),
+                     effective_message=Obj(reply_text=reply))
         context = Obj(application=app, bot=transport, args=[])
 
         async def click(data):
@@ -253,6 +254,8 @@ def test_relationships_need_confirmed_warmup_and_review(tmp_path):
     now = datetime.now(timezone.utc)
     with closing(_con(tmp_path)) as con:
         with con:
+            con.execute("INSERT INTO audit_log (kind,result,sampled_at) VALUES ('audit_health','ok',?)",
+                        (now.strftime(LEDGER_FMT),))
             con.execute("INSERT INTO candidates (user_id,fit_score) VALUES ('9',1)")
             like = queue_ops.enqueue_reaction(con, "like", "123", "9")
         assert queue_ops.enqueue_relationship(con, "follow", "9") is None
