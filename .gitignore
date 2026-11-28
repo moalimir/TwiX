@@ -1,0 +1,15 @@
+# secrets & local state
+.env
+data/*.db
+data/*.db-wal
+data/*.db-shm
+accounts.db
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# node (XActions)
+node_modules/
+# os
+.DS_Store

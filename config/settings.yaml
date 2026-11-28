@@ -1,0 +1,58 @@
+# TwiX settings — caps, hours, thresholds, veto windows.
+# See docs/PRD.md §6 (budgets) and docs/ARCHITECTURE.md.
+# Runtime mode/auto-release live in system_state; this file is static config.
+
+mode:
+  # Documented intent. The runtime switch is system_state.auto_release_enabled,
+  # which init_db.py seeds to 0 (OFF). Keep OFF until quality + visibility are proven.
+  auto_release_enabled: false
+  waking_hours: [8, 23]        # local hours the scheduler may execute writes
+  away_after_hours: 24         # idle hours before switching to AWAY
+
+discovery:
+  list_poll_minutes: 25        # jittered 20-30
+  # Replace with keywords for YOUR domain — these are placeholders, not AI-specific.
+  search_terms: ["example term one", "example term two"]
+  max_post_age_minutes: 45     # discard posts older than this
+  context_reply_count: 5       # top-N existing replies to capture
+
+candidates:
+  follower_band: [300, 15000]
+  ff_ratio_range: [0.5, 1.8]   # following / follower
+
+gate:
+  reply_length: [40, 240]      # chars
+  cosine_similarity_max: 0.78  # vs parent + existing replies
+  critic_enabled: false        # off by default; all drafts -> Tier 3
+  critic_tier2_threshold: 8.5
+  critic_tier2_threshold_away: 9.0
+  critic_discard_below: 7.0
+
+budgets:
+  # Starting defaults, NOT fixed targets — real volume is unknown up front; calibrate per account.
+  active:
+    writes_per_day: 12         # posts/quotes/replies — hard ceiling
+    follows_per_day: 20
+    cooldown_minutes: [3, 12]  # randomized
+  away:
+    writes_per_day: 6
+    follows_per_day: 0
+    cooldown_minutes: [8, 20]
+
+veto_windows:
+  reply_minutes: [15, 25]
+  quote_follow_hours: [2, 4]
+  reply_expires_minutes: 55    # expires_at = parent_age + this cap
+
+execution:
+  scheduler_tick_minutes: [3, 5]   # jittered
+  xactions:
+    bulk_enabled: false
+    dm_enabled: false
+
+audit:
+  visibility_per_day: 2
+  reach_sample_minutes: 60     # engagement sample age after posting
+
+breakers:
+  critic_reject_rate_max: 0.60 # over 24h

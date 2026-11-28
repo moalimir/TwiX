@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Initialize TwiX state.db: schema, WAL pragmas, indexes, singleton state row.
+
+Idempotent — safe to re-run. Run from the repo root:  python scripts/init_db.py
+Standalone by design (stdlib only) so the DB can be created before deps install.
+"""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+DB_PATH = Path(__file__).resolve().parents[1] / "data" / "state.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS discovered_posts (
+    tweet_id        TEXT PRIMARY KEY,
+    author_id       TEXT,
+    author_handle   TEXT,
+    author_bio      TEXT,
+    text            TEXT,
+    top_replies     TEXT,          -- JSON array of top-5 reply snapshots
+    velocity        REAL,          -- reply/bookmark velocity metric
+    posted_at       TEXT,
+    ingested_at     TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS candidates (
+    user_id               TEXT PRIMARY KEY,
+    handle                TEXT,
+    follower_count        INTEGER,
+    following_count       INTEGER,
+    ff_ratio              REAL,     -- following / follower
+    reciprocity_signal    INTEGER,  -- recently replied to sub-5k account (0/1)
+    fit_score             REAL,
+    warmup_status         TEXT,     -- none|liked|replied
+    warmup_at             TEXT,
+    followed_at           TEXT,
+    followback_checked_at TEXT,
+    followed_back         INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS action_queue (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type       TEXT NOT NULL,           -- reply|quote|follow|like|post
+    target_tweet_id   TEXT,                    -- nullable for original posts
+    target_user_id    TEXT,
+    content           TEXT,                    -- draft text (nullable for like/follow)
+    autonomy_tier     INTEGER NOT NULL,        -- 1|2|3
+    critic_score      REAL,                    -- nullable when critic disabled
+    linter_flags      TEXT,                    -- JSON
+    injection_flag    INTEGER NOT NULL DEFAULT 0,  -- set blocks auto-release
+    status            TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+    created_at        TEXT DEFAULT (datetime('now')),
+    auto_release_at   TEXT,
+    expires_at        TEXT,
+    executed_tweet_id TEXT,
+    UNIQUE(action_type, target_tweet_id)
+);
+
+CREATE TABLE IF NOT EXISTS execution_ledger (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type       TEXT NOT NULL,
+    target_tweet_id   TEXT,
+    executed_tweet_id TEXT,
+    account           TEXT,
+    executed_at       TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS system_state (
+    id                        INTEGER PRIMARY KEY CHECK (id = 1),
+    mode                      TEXT NOT NULL DEFAULT 'ACTIVE',  -- ACTIVE|AWAY|PAUSED
+    last_human_interaction_at TEXT,
+    breaker_reason            TEXT,
+    auto_release_enabled      INTEGER NOT NULL DEFAULT 0,      -- OFF on fresh install
+    updated_at                TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,           -- visibility|reach
+    tweet_id   TEXT,
+    result     TEXT,                    -- JSON
+    sampled_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_queue_status   ON action_queue(status);
+CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_release_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
+CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
+"""
+
+PRAGMAS = (
+    "PRAGMA journal_mode=WAL;",
+    "PRAGMA busy_timeout=5000;",
+    "PRAGMA synchronous=NORMAL;",
+    "PRAGMA foreign_keys=ON;",
+)
+
+
+def init(db_path: Path = DB_PATH) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db_path)
+    try:
+        for p in PRAGMAS:
+            con.execute(p)
+        con.executescript(SCHEMA)
+        # Singleton state row; INSERT OR IGNORE keeps re-runs idempotent.
+        con.execute(
+            "INSERT OR IGNORE INTO system_state (id, mode, auto_release_enabled) "
+            "VALUES (1, 'ACTIVE', 0)"
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def self_check(db_path: Path = DB_PATH) -> None:
+    """Assert the schema is sound. Raises AssertionError on failure."""
+    con = sqlite3.connect(db_path)
+    try:
+        journal = con.execute("PRAGMA journal_mode;").fetchone()[0]
+        assert journal.lower() == "wal", f"journal_mode is {journal!r}, expected wal"
+
+        tables = {r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        expected = {
+            "discovered_posts", "candidates", "action_queue",
+            "execution_ledger", "system_state", "audit_log",
+        }
+        missing = expected - tables
+        assert not missing, f"missing tables: {missing}"
+
+        count = con.execute("SELECT COUNT(*) FROM system_state").fetchone()[0]
+        assert count == 1, f"system_state has {count} rows, expected singleton 1"
+
+        # UNIQUE(action_type, target_tweet_id) must reject a duplicate.
+        con.execute(
+            "INSERT INTO action_queue (action_type, target_tweet_id, autonomy_tier) "
+            "VALUES ('reply', '__selfcheck__', 3)"
+        )
+        dup_rejected = False
+        try:
+            con.execute(
+                "INSERT INTO action_queue (action_type, target_tweet_id, autonomy_tier) "
+                "VALUES ('reply', '__selfcheck__', 3)"
+            )
+        except sqlite3.IntegrityError:
+            dup_rejected = True
+        con.execute("DELETE FROM action_queue WHERE target_tweet_id = '__selfcheck__'")
+        con.commit()
+        assert dup_rejected, "UNIQUE(action_type, target_tweet_id) not enforced"
+    finally:
+        con.close()
+
+
+if __name__ == "__main__":
+    init()
+    self_check()
+    print(f"OK  state.db ready at {DB_PATH}")
+    print("    tables: discovered_posts, candidates, action_queue, "
+          "execution_ledger, system_state, audit_log")
+    print("    WAL on, singleton system_state present, idempotency constraint verified")

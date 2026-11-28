@@ -1,0 +1,7 @@
+[Unit]
+Description=TwiX auditor — visibility + reach checks
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/TwiX
+ExecStart=/usr/bin/env python3 -m services.auditor.main

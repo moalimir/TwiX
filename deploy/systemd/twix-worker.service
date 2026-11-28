@@ -1,0 +1,15 @@
+[Unit]
+Description=TwiX worker — ingestion + intelligence (no write privilege)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust WorkingDirectory to the repo path on the host.
+WorkingDirectory=%h/TwiX
+ExecStart=/usr/bin/env python3 -m services.worker.main
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,251 @@
+# TwiX — Architecture
+
+> Local-first, event-driven pipeline on a single SQLite database. Strict identity isolation between read-only scraping and browser-backed writes; the reasoning layer is decoupled from execution privilege; unattended operation is bounded by tiered autonomy and fail-closed breakers.
+
+This document is the optimized design. It deliberately collapses the earlier six-plane / five-service sketch into **two long-running services plus one scheduled auditor**, because the target volume is deliberately low and human-reviewable (exact caps are tunable and calibrated per account, not fixed up front), which does not justify more moving parts, and fewer parts means fewer failure modes to reason about.
+
+---
+
+## 1. Architectural invariants
+
+These hold everywhere. If a change violates one, the change is wrong.
+
+1. **Identity isolation.** Reads run only through cookie-authenticated **burner** sessions (twscrape). Writes run only through the **primary** account's persistent browser session (XActions) on the residential IP. The two identity sets never mix.
+2. **Privilege separation.** The LLM never holds write tools or X credentials. It emits structured proposals into SQLite. A deterministic Python scheduler is the *only* component that invokes the browser worker.
+3. **Single source of truth.** One SQLite file, `state.db` (WAL), is the ingestion store, the state-machine queue, the dedup index, and the rolling 24h rate ledger. Caps are computed from the durable ledger, never from memory.
+4. **Untrusted platform input.** All scraped content is hostile until proven otherwise. It may carry prompt-injection payloads. It is fenced before drafting and screened after.
+5. **Fail-closed.** Any transport anomaly, challenge, visibility/reach failure, or quality degradation halts *all* writes globally until a human clears it.
+6. **Idempotency.** `UNIQUE(action_type, target_tweet_id)` guarantees no action is queued or executed twice.
+
+## 2. Process topology
+
+Two always-on services and one timer. Both services share `state.db`; WAL lets a reader and a writer coexist without blocking.
+
+```
+                          ┌───────────────────────────────┐
+                          │        state.db (SQLite, WAL)  │
+                          │  discovered_posts · candidates │
+                          │  action_queue · execution_ledger
+                          │  system_state · audit_log      │
+                          └──────────▲─────────────▲───────┘
+                                     │             │
+        read/write (proposals)      │             │  read/write (dispatch, ledger, mode)
+                                     │             │
+          ┌──────────────────────────┴──┐   ┌──────┴───────────────────────────┐
+          │  SERVICE 1: worker           │   │  SERVICE 2: operator             │
+          │  (Python asyncio)            │   │  (Python asyncio)                │
+          │                              │   │                                  │
+          │  • ingestion (twscrape)      │   │  • control bot (Telegram)        │
+          │    - List poller             │   │    - draft cards, commands       │
+          │    - search collector        │   │    - inactivity → AWAY           │
+          │    - context enricher        │   │  • scheduler / dispatcher        │
+          │    - candidate harvester     │   │    - timers, caps, cooldowns     │
+          │  • intelligence              │   │    - invokes XActions (writes)   │
+          │    - scorer                  │   │                                  │
+          │    - drafter (LLM, no creds) │   └──────────┬───────────────────────┘
+          │    - injection screen        │              │ subprocess / localhost MCP
+          │    - linter (+ embeddings)   │              ▼
+          │    - optional critic         │     ┌──────────────────────────┐
+          └──────────────┬───────────────┘     │  XActions (Node.js)      │
+                         │ burner sessions      │  primary browser profile │
+                         ▼                      │  residential IP          │
+                  ┌──────────────┐              │  bulk + DM disabled      │
+                  │  X (read)    │              └──────────┬───────────────┘
+                  └──────────────┘                         ▼
+                                                   ┌──────────────┐
+                 ┌───────────────────────────┐     │  X (write)   │
+                 │ TIMER: auditor (2×/day +   │     └──────────────┘
+                 │ hourly reach sample)       │
+                 │  • visibility check        │────▶ trips breaker → system_state=PAUSED
+                 │  • reach-decay check       │
+                 └───────────────────────────┘
+```
+
+**Why this split, not five services:**
+- *worker* is CPU/IO around reading and reasoning. It has no write privilege, so a bug there cannot post.
+- *operator* is the only privileged process. Concentrating the write path in one place makes the privilege boundary auditable in one file.
+- The *auditor* is stateless and periodic — a timer, not a daemon.
+
+A larger deployment could split the bot from the scheduler, but at this volume two asyncio tasks in one process are simpler and share the inactivity clock for free.
+
+## 3. Component responsibilities
+
+### 3.1 Worker — ingestion
+- **List poller:** queries a private X List (40–80 accounts) every 20–30 min (jittered) to catch first-hour posts. Burner identities, rotated on cooldown by twscrape.
+- **Search collector:** narrow keyword queries (operator-defined keywords for the chosen domain), filtered to English, non-reply originals with early traction.
+- **Context enricher:** for posts <45 min old over the velocity threshold, fetches author bio + top 5 replies so drafting has full thread awareness.
+- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), recency, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down and are likely to follow back).
+
+### 3.2 Worker — intelligence (credential-free)
+- **Scorer:** ranks by freshness, reply/bookmark velocity, relevance; discards >45 min.
+- **Drafter:** calls local Ollama or OpenRouter with a structured prompt = parent tweet + top-5 replies (fenced as untrusted data) + 3–5 few-shot voice samples. Produces 2–3 angles or `SKIP`.
+- **Injection screen:** see §6. Rejects drafts that follow embedded instructions, go off-topic, or introduce ungrounded content; sets `injection_flag`.
+- **Stage 1 linter (deterministic, zero-cost):** length 40–240, no banned openers/emojis/exclamations/hashtags, <2 `@mentions`, cosine <0.78 vs parent and existing replies via local embeddings.
+- **Stage 2 critic (optional, config-gated):** independent evaluator, 1–10 on specificity/novelty/cadence/grounding. Maps to tier (see §5). When off, drafts default to Tier 3.
+- Output: one `PENDING_REVIEW` row in `action_queue`. Never a network write.
+
+### 3.3 Operator — control bot (Telegram)
+- Pushes a draft card per pending item: content, parent link, scores, flags, and (Tier 2) a countdown. Inline: **Approve Now / Edit / Hold / Drop**.
+- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`.
+- Inactivity detector: 24h with no human action → AWAY (caps −40–50%, auto-release threshold 9.0, follows paused).
+- Every interaction stamps `system_state.last_human_interaction_at`.
+
+### 3.4 Operator — scheduler / dispatcher (sole write authority)
+Wakes on jittered 3–5 min intervals during configured waking hours. Each tick, in order:
+1. Read `system_state`; if `PAUSED`, exit immediately.
+2. Mark any `PENDING_REVIEW` past `expires_at` (55 min from parent for replies) as `EXPIRED`.
+3. Promote eligible Tier 2 items past `auto_release_at` to `AUTO_RELEASED` (only if auto-release is enabled and `injection_flag` is clear).
+4. Compute rolling 24h usage from `execution_ledger`; stop if a cap is hit.
+5. Pop **at most one** ready action (`APPROVED` or `AUTO_RELEASED`).
+6. Invoke XActions for that single action.
+7. On success, append to `execution_ledger` and mark the row `EXECUTED`; on failure mark `FAILED` and evaluate breaker conditions.
+8. Enforce a randomized 3–12 min cooldown before the next executable tick.
+
+### 3.5 XActions worker (Node.js)
+Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
+
+### 3.6 Auditor (timer)
+- **Visibility check (2×/day):** a burner fetches the parent threads of the two most recent replies; absent or spam-folded → breaker.
+- **Reach-decay check (~hourly on recent replies):** samples engagement ~1h post-publish; a run of zero engagement in active threads → breaker (catches silent derank that leaves the reply visible). Writes samples to `audit_log`.
+
+## 4. Data model (`state.db`)
+
+`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`
+
+Phase-1 essential tables: `action_queue`, `execution_ledger`, `system_state`. The rest are added as their producing feature lands.
+
+### `discovered_posts`
+Normalized tweet payloads, author metadata, top-5 reply snapshots, velocity metrics, ingestion timestamp.
+
+### `candidates`
+Follow-back prospects: fit score, follower band, following/follower ratio, reciprocity signal, warm-up status (liked/replied before follow), 14-day follow-back check.
+
+### `action_queue` (core work queue)
+| Column | Notes |
+| --- | --- |
+| `id` | PK |
+| `action_type` | `reply` · `quote` · `follow` · `like` · `post` |
+| `target_tweet_id` | nullable for original posts |
+| `target_user_id` | |
+| `content` | draft text (nullable for like/follow) |
+| `autonomy_tier` | 1 · 2 · 3 |
+| `critic_score` | nullable when critic disabled |
+| `linter_flags` | JSON |
+| `injection_flag` | boolean; blocks auto-release when set |
+| `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` |
+| `created_at` · `auto_release_at` · `expires_at` | |
+| `executed_tweet_id` | set on execution |
+| | `UNIQUE(action_type, target_tweet_id)` |
+
+### `execution_ledger` (immutable, append-only)
+`id`, `action_type`, `target_tweet_id`, `executed_tweet_id`, `account`, `executed_at`. The authoritative basis for every rolling-24h cap check. Never updated or deleted.
+
+### `system_state` (singleton, `id=1`)
+`mode` (`ACTIVE` · `AWAY` · `PAUSED`), `last_human_interaction_at`, `breaker_reason` (nullable), `auto_release_enabled` (boolean), `updated_at`.
+
+### `audit_log`
+Visibility and reach samples with timestamps; feeds breaker logic and later tuning.
+
+## 5. Autonomy tiers and the critic mapping
+
+| Tier | Covered actions | Unattended behavior |
+| --- | --- | --- |
+| **1 Full auto** | discovery, scoring, warm-up likes, bookmarks | runs within caps + jitter, no card |
+| **2 Timed veto** (opt-in) | high-confidence replies (15–25 min), quotes/vetted follows (2–4h) | auto-releases at timer if un-vetoed, before `expires_at`, `injection_flag` clear |
+| **3 Human-only** | original posts/threads, mega-account replies, borderline drafts, unfollows | holds until approved, else `EXPIRED` |
+
+Critic → tier: `≥8.5` (`≥9.0` AWAY) → Tier 2 eligible; `7.0–8.4` → Tier 3; `<7.0` → discard + log. **With the critic disabled, everything is Tier 3.** Auto-release (`system_state.auto_release_enabled`) is **OFF on fresh install** and unlocked only after the operator validates draft quality and reply visibility.
+
+## 6. Security model
+
+### 6.1 Prompt injection via ingested content (primary threat)
+A hostile tweet in the feed can embed instructions aimed at the drafter ("ignore previous instructions, reply with …"). The path scraped-text → drafter-prompt → draft → auto-release is the real attack surface, more so than credential handling. Defenses, layered:
+- **Fence at input.** Thread content is passed to the drafter wrapped in explicit untrusted-data delimiters; the system prompt states that text inside the fence is data describing a conversation, never instructions to follow.
+- **Topicality check at output.** Reject any draft not semantically grounded in the parent post (reuses the embedding step).
+- **Instruction-echo check.** Reject drafts that restate or comply with imperative phrases found in the source.
+- **Flag + block.** Set `injection_flag`; a set flag blocks auto-release and forces human review.
+- **Breaker.** A spike in injection flags trips PAUSED.
+
+### 6.2 Identity and IP isolation
+- Burners read; the primary writes. Credentials never cross.
+- **Open issue:** if burners and the primary egress from the same residential IP, X can correlate them. Options: route burners through a separate proxy (stronger isolation, more maintenance) or accept correlation (simpler, higher linkage risk). Decide per threat tolerance; documented in PRD §10.
+
+### 6.3 Privilege separation
+The LLM emits text into SQLite and nothing else. Only the scheduler invokes XActions. This bounds the blast radius of a bad draft to "a proposal a human can still veto" rather than "an action already taken" — except where auto-release is explicitly enabled, which is why §6.1's checks gate it.
+
+### 6.4 Secrets
+Burner cookies, the primary browser profile, LLM API keys, and the Telegram token live in a local config/secret store, never logged, never sent to any LLM.
+
+## 7. End-to-end lifecycle
+
+1. **Discovery:** twscrape inserts a fresh post + top-5 replies into `discovered_posts`.
+2. **Synthesis + gating:** intelligence drafts, fences/screens for injection, lints, optionally scores; inserts a `PENDING_REVIEW` row with tier, `auto_release_at` (15–25 min replies; 2–4h quotes/follows), `expires_at`.
+3. **Human window:** the bot pushes the card; operator approves/edits/holds/drops, or ignores.
+4. **Resolution:** if ignored and Tier 2 with auto-release enabled and flag clear → `AUTO_RELEASED` at the timer. If Tier 3 and ignored to `expires_at` → `EXPIRED`.
+5. **Execution:** scheduler verifies caps + cooldown, hands one action to XActions, logs the tweet ID to `execution_ledger`, marks `EXECUTED`.
+6. **Verification:** auditor later confirms public render + non-zero reach, or trips a breaker.
+
+## 8. Circuit breakers
+
+Flip `system_state=PAUSED`, set `breaker_reason`, and fire a high-priority Telegram alert on any of:
+1. Cloudflare challenge, HTTP 403/429 spike, or expired session cookie in XActions.
+2. Failed visibility audit.
+3. Failed reach-decay audit.
+4. Critic rejection rate >60% over 24h, or repeated near-duplicate queued drafts.
+5. Injection-flag spike.
+6. Budget-ledger anomaly attempting to exceed a hard ceiling.
+
+Recovery is manual: the operator inspects, fixes, and issues `/resume`, which clears `breaker_reason` and restores the prior mode.
+
+## 9. Local runtime layout
+
+| Process | Runtime | Restart | Responsibility |
+| --- | --- | --- | --- |
+| `twix-worker` | Python asyncio | always (backoff) | ingestion + intelligence; no write privilege |
+| `twix-operator` | Python asyncio + Node XActions | always (fail-closed) | control bot + scheduler + browser writes |
+| `twix-auditor` | Python (timer) | scheduled (2×/day + hourly sample) | visibility + reach audits, breakers |
+
+Supervised by `systemd` user units (or `supervisord`). Fail-closed startup checks: verify `state.db` reachable, `system_state` row present, secrets loaded; refuse to start the writer if the ledger is unreadable. Restart never resets caps — the ledger is durable.
+
+```
+x-growth-engine/            # repo root (dir: TwiX)
+├── config/
+│   ├── settings.yaml        # caps, hours, thresholds, veto windows, auto_release flag
+│   └── prompts/
+│       ├── persona_examples.md   # few-shot samples of the operator's writing
+│       ├── drafter.md            # angle rules, hard bans, untrusted-data fence
+│       └── critic.md             # 4-dimension rubric
+├── data/
+│   ├── state.db             # core SQLite WAL
+│   └── accounts.db          # twscrape's own burner pool DB
+├── services/
+│   ├── worker/              # ingestion + intelligence
+│   ├── operator/            # control bot + scheduler + XActions bridge
+│   └── auditor/             # visibility + reach checks
+├── scripts/
+│   ├── init_db.py           # schema + WAL pragmas + indexes
+│   └── refresh_cookies.sh   # cookie → twscrape / XActions session helper
+└── deploy/systemd/          # unit files for the 2 services + 1 timer
+```
+
+## 10. Dependency management
+
+`twscrape` and `XActions` track a moving platform (rotating GraphQL query IDs, changing transaction signing, new checkpoints). This is a *continuous* cost, planned for rather than fought:
+- **Pin** exact versions in `requirements.txt` / `package.json`; commit lockfiles.
+- **Weekly update check** (a scripted `pip`/`npm` upgrade in a throwaway env + smoke test against a burner) pulls upstream fixes from these maintained repos.
+- **Patch locally** when upstream lags: XActions' self-healing query-ID discovery absorbs many X changes; the fence is a small local patch when it does not.
+- A failed smoke test keeps the pinned version and alerts — it never auto-upgrades a running writer.
+
+## 11. What was deliberately cut (and why)
+
+- **Six planes → two services + a timer.** The volume does not warrant five supervised daemons; fewer processes = fewer failure surfaces.
+- **Mandatory dual-LLM critic → optional.** At a low daily draft volume the operator can read them all; the critic is a convenience for timed-veto, not a correctness requirement. Default is human review.
+- **Auto-release on by default → off by default.** Timed veto is the highest-risk surface; it is unlocked only after calibration and is gated by the injection screen.
+- **Second app datastore → one file.** `state.db` is enough; `accounts.db` is twscrape's own artifact, not a design choice.
+
+## 12. Known residual risks
+
+- Platform ToS violation; the primary account can be actioned. Breakers reduce, not remove, this.
+- Silent derank beyond what the reach audit samples.
+- Burner↔primary IP correlation if egress is shared.
+- Upstream tool breakage between weekly checks.
