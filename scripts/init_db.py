@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS discovered_posts (
     author_id       TEXT,
     author_handle   TEXT,
     author_bio      TEXT,
+    author_follower_count INTEGER,
     text            TEXT,
     top_replies     TEXT,          -- JSON array of top-5 reply snapshots
     velocity        REAL,          -- reply/bookmark velocity metric
@@ -36,7 +37,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     warmup_at             TEXT,
     followed_at           TEXT,
     followback_checked_at TEXT,
-    followed_back         INTEGER
+    followed_back         INTEGER,
+    last_posted_at        TEXT      -- latest observed original/reply, UTC
 );
 
 CREATE TABLE IF NOT EXISTS action_queue (
@@ -73,10 +75,12 @@ CREATE TABLE IF NOT EXISTS execution_ledger (
 CREATE TABLE IF NOT EXISTS system_state (
     id                        INTEGER PRIMARY KEY CHECK (id = 1),
     mode                      TEXT NOT NULL DEFAULT 'ACTIVE',  -- ACTIVE|AWAY|PAUSED
-    last_human_interaction_at TEXT,
-    breaker_reason            TEXT,
-    auto_release_enabled      INTEGER NOT NULL DEFAULT 0,      -- OFF on fresh install
-    updated_at                TEXT DEFAULT (datetime('now'))
+    last_human_interaction_at  TEXT,
+    breaker_reason             TEXT,
+    auto_release_enabled       INTEGER NOT NULL DEFAULT 0,      -- OFF on fresh install
+    primary_follower_count     INTEGER,
+    primary_follower_sampled_at TEXT,
+    updated_at                 TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -115,6 +119,11 @@ PRAGMAS = (
     "PRAGMA synchronous=NORMAL;",
     "PRAGMA foreign_keys=ON;",
 )
+DISCOVERY_COLUMNS = {
+    "discovered_posts": {"author_follower_count": "INTEGER"},
+    "candidates": {"last_posted_at": "TEXT"},
+    "system_state": {"primary_follower_count": "INTEGER", "primary_follower_sampled_at": "TEXT"},
+}
 
 
 def init(db_path: Path = DB_PATH) -> None:
@@ -124,6 +133,12 @@ def init(db_path: Path = DB_PATH) -> None:
         for p in PRAGMAS:
             con.execute(p)
         con.executescript(SCHEMA)
+        con.execute("BEGIN IMMEDIATE")
+        for table, columns in DISCOVERY_COLUMNS.items():
+            existing = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+            for column, kind in columns.items():
+                if column not in existing:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         # Singleton state row; INSERT OR IGNORE keeps re-runs idempotent.
         con.execute(
             "INSERT OR IGNORE INTO system_state (id, mode, auto_release_enabled) "
@@ -153,6 +168,10 @@ def self_check(db_path: Path = DB_PATH) -> None:
 
         count = con.execute("SELECT COUNT(*) FROM system_state").fetchone()[0]
         assert count == 1, f"system_state has {count} rows, expected singleton 1"
+        for table, definitions in DISCOVERY_COLUMNS.items():
+            required = definitions.keys()
+            columns = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+            assert required <= columns, f"{table} missing columns: {required - columns}"
 
         # UNIQUE(action_type, target_tweet_id) must reject a duplicate.
         con.execute(

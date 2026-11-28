@@ -10,6 +10,7 @@ mode:
   away_after_hours: 24         # idle hours before switching to AWAY
 
 discovery:
+  primary_handle: null         # public handle to size targets via a burner profile lookup
   list_id: null                # your private X List numeric ID (required for list polling)
   list_poll_minutes: 25        # jittered 20-30
   list_limit: 40               # tweets fetched per list poll
@@ -17,6 +18,7 @@ discovery:
   search_terms: ["example term one", "example term two"]
   search_limit: 20             # tweets fetched per search term
   max_post_age_minutes: 45     # discard posts older than this
+  min_velocity: 0.1            # weighted engagements per minute before fetching replies
   context_reply_count: 5       # top-N existing replies to capture
 
 candidates:

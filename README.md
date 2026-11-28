@@ -20,17 +20,38 @@ Full docs: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) ·
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python scripts/init_db.py        # creates data/state.db (WAL), idempotent
-cp .env.example .env             # fill in secrets
-python -m services.worker.main   # run a service directly during dev
+python scripts/init_db.py
 ```
 
-`init_db.py` self-checks the schema and is safe to re-run.
+Set the burner username and cookies in `TWIX_BURNER_USER` and
+`TWIX_BURNER_COOKIES` before `add_account.py`. Use a burner session, never the
+primary account's session. Configure your private List ID, narrow search terms,
+the primary account's public handle, and the early-traction threshold in
+`config/settings.yaml`. `discovery.min_velocity` defaults to 0.1 weighted
+engagements per minute. The optional `discovery.primary_handle` accepts a handle
+with or without `@`. The worker looks up its public follower count through the
+burner each cycle and uses it to size reply and follow targets. If the count is
+unavailable or that lookup times out, the worker still records fresh originals
+and skips enrichment and drafting for the cycle. `init_db.py` self-checks the
+schema, upgrades older databases, and is safe to re-run.
+
+```bash
+python scripts/add_account.py
+python -m services.worker.main --discovery-only --once
+```
+
+Run `python -m services.worker.main --discovery-only` for the Phase 1 ingestion
+soak. It polls on the configured jittered interval and skips drafting and the
+quality gate. Check that enriched `discovered_posts` rows have author bios and up
+to five reply snapshots, candidate recency comes from observed replies, and the burner remains
+healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
 
 ## Status
 
-Scaffold. `init_db.py` works; service entrypoints are stubs (see the `TODO(phase…)`
-markers). Implement per [docs/PRD.md](docs/PRD.md) §9 roadmap, phase by phase.
+The worker implements discovery, drafting, and the quality gate. The operator
+implements the review queue, scheduler, and dry-run execution. The auditor
+implements visibility and reach checks. See [docs/PRD.md](docs/PRD.md) §9 for
+the staged validation before live execution.
 
 ## Notes
 

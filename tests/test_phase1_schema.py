@@ -1,0 +1,63 @@
+"""Fresh and existing state databases retain candidate and follower history."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import init_db
+
+
+def test_fresh_schema(tmp: Path) -> None:
+    path = tmp / "state.db"
+    init_db.init(path)
+    init_db.self_check(path)
+    con = sqlite3.connect(path)
+    assert {"author_follower_count"} <= {
+        row[1] for row in con.execute("PRAGMA table_info(discovered_posts)")
+    }
+    assert {"last_posted_at"} <= {row[1] for row in con.execute("PRAGMA table_info(candidates)")}
+    assert {"primary_follower_count", "primary_follower_sampled_at"} <= {
+        row[1] for row in con.execute("PRAGMA table_info(system_state)")
+    }
+    con.close()
+
+
+def test_existing_schema(tmp: Path) -> None:
+    path = tmp / "state.db"
+    old_schema = init_db.SCHEMA.replace(
+        "    author_follower_count INTEGER,\n", ""
+    ).replace(
+        "    followed_back         INTEGER,\n    last_posted_at        TEXT      -- latest observed original/reply, UTC",
+        "    followed_back         INTEGER",
+    ).replace(
+        "    primary_follower_count    INTEGER,\n    primary_follower_sampled_at TEXT,\n", ""
+    )
+    con = sqlite3.connect(path)
+    con.executescript(old_schema)
+    con.execute("INSERT INTO discovered_posts (tweet_id, author_id, text) VALUES ('3', '9', 'old post')")
+    con.execute("INSERT INTO candidates (user_id, handle) VALUES ('9', 'alice')")
+    con.execute("INSERT INTO system_state (id, mode, auto_release_enabled) VALUES (1, 'AWAY', 0)")
+    con.commit()
+    con.close()
+
+    init_db.init(path)
+    init_db.init(path)
+    init_db.self_check(path)
+    con = sqlite3.connect(path)
+    assert con.execute("SELECT text, author_follower_count FROM discovered_posts "
+                       "WHERE tweet_id='3'").fetchone() == ("old post", None)
+    assert con.execute("SELECT handle, last_posted_at FROM candidates WHERE user_id='9'").fetchone() == ("alice", None)
+    assert con.execute("SELECT mode, primary_follower_count, primary_follower_sampled_at "
+                       "FROM system_state WHERE id=1").fetchone() == ("AWAY", None, None)
+    con.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        test_fresh_schema(Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_existing_schema(Path(directory))
+    print("phase 1 schema tests passed")

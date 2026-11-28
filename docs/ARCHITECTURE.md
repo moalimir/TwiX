@@ -73,9 +73,11 @@ A larger deployment could split the bot from the scheduler, but at this volume t
 
 ### 3.1 Worker — ingestion
 - **List poller:** queries a private X List (40–80 accounts) every 20–30 min (jittered) to catch first-hour posts. Burner identities, rotated on cooldown by twscrape.
-- **Search collector:** narrow keyword queries (operator-defined keywords for the chosen domain), filtered to English, non-reply originals with early traction.
-- **Context enricher:** for posts <45 min old over the velocity threshold, fetches author bio + top 5 replies so drafting has full thread awareness.
-- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), recency, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down and are likely to follow back). Reply/follow targets are sized **relative** to the account's own follower count (~2–20×), recomputed as it grows, not a fixed absolute band.
+- **Search collector:** runs operator-defined narrow keyword queries for the chosen domain. List and search results share the English, original-post, age, and configurable early-traction filter. Velocity is observed likes + replies + twice bookmarks per minute since posting. A post appearing in both sources is enriched once per cycle by tweet ID.
+- **Context enricher:** for eligible posts up to 45 minutes old that meet the velocity threshold, stores the author bio and fetches up to five existing replies. Each observed reply contributes its posting time to candidate recency. Fresh originals outside the traction or follower range can refresh stored author and velocity metadata. The worker only drafts from enriched rows that meet the current thresholds.
+- **Primary account baseline:** when `discovery.primary_handle` is set, a burner reads that public profile once per cycle and records the follower count and sample time in `system_state`. Discovery never uses the primary account's authenticated browser or cookies. An unavailable count or a transient connection failure allows fresh originals to be recorded while enrichment and drafting are skipped. A prior sample remains available for diagnosis.
+- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), last observed reply time, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down). The eligible follower range is the inclusive intersection of configured 2–20× relative bounds and the configurable absolute 300–15,000 safety band. An empty intersection yields no targets. Each fresh primary sample rescores existing candidates, preserving out-of-range records with a zero fit score. Without a configured public handle, the existing absolute range remains available for compatibility. No extra per-candidate profile calls are needed; observed replies supply recency.
+- **Persistence:** network reads complete before short SQLite write transactions. This leaves the operator able to pause execution while discovery awaits X.
 
 ### 3.2 Worker — intelligence (credential-free)
 - **Scorer:** ranks by freshness, reply/bookmark velocity, relevance; discards >45 min.
@@ -127,10 +129,10 @@ Invoked locally over subprocess CLI or localhost MCP, one action per call. Execu
 Phase-1 essential tables: `action_queue`, `execution_ledger`, `system_state`. The rest are added as their producing feature lands.
 
 ### `discovered_posts`
-Normalized tweet payloads, author metadata, top-5 reply snapshots, velocity metrics, ingestion timestamp.
+Normalized tweet payloads, author metadata including observed follower count, top-5 reply snapshots, velocity metrics, ingestion timestamp. List and search duplicates resolve to one row by tweet ID. A later observation can fill an older row whose author follower count is unknown.
 
 ### `candidates`
-Follow-back prospects: fit score, follower band, following/follower ratio, reciprocity signal, warm-up status (liked/replied before follow), 14-day follow-back check.
+Follow-back prospects: fit score, follower band, following/follower ratio, `last_posted_at` from an observed reply, reciprocity signal, warm-up status (liked/replied before follow), 14-day follow-back check.
 
 ### `action_queue` (core work queue)
 | Column | Notes |
@@ -157,7 +159,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, recip
 `id`, `action_type`, `target_tweet_id`, `executed_tweet_id`, `account`, `executed_at`. The authoritative basis for every rolling-24h cap check. Never updated or deleted.
 
 ### `system_state` (singleton, `id=1`)
-`mode` (`ACTIVE` · `AWAY` · `PAUSED`), `last_human_interaction_at`, `breaker_reason` (nullable), `auto_release_enabled` (boolean), `updated_at`.
+`mode` (`ACTIVE` · `AWAY` · `PAUSED`), `last_human_interaction_at`, `breaker_reason` (nullable), `auto_release_enabled` (boolean), `updated_at`. Discovery stores `primary_follower_count` and `primary_follower_sampled_at` from the latest public profile observation. The worker requires a fresh observation each cycle when a primary handle is configured; the stored sample supports inspection of prior candidate scoring.
 
 ### `audit_log`
 Visibility, reach, and dry-run samples with timestamps; feeds breaker logic and later tuning.

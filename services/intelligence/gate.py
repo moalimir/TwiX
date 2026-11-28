@@ -129,17 +129,23 @@ def _log_gate(con: sqlite3.Connection, post: dict, outcome: str) -> None:
                 (post["tweet_id"], outcome))
 
 
-def _unqueued_posts(con: sqlite3.Connection) -> list[dict]:
+def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | None,
+                    min_velocity: float) -> list[dict]:
+    lo, hi = follower_band if follower_band is not None else (None, None)
     rows = con.execute(
         """SELECT * FROM discovered_posts d
-           WHERE NOT EXISTS (SELECT 1 FROM action_queue q
-                             WHERE q.action_type='reply' AND q.target_tweet_id=d.tweet_id)"""
+           WHERE (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
+                               AND d.author_follower_count BETWEEN ? AND ?))
+             AND NOT EXISTS (SELECT 1 FROM action_queue q
+                             WHERE q.action_type='reply' AND q.target_tweet_id=d.tweet_id)""",
+        (lo, min_velocity, lo, hi),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
-                draft_fn=drafter_mod.draft, critic_fn=critic_mod.score) -> int:
+                draft_fn=drafter_mod.draft, critic_fn=critic_mod.score, *,
+                follower_band: tuple[int, int] | None = None) -> int:
     """Draft + gate every un-queued fresh post; enqueue survivors. Returns rows enqueued."""
     now = now or datetime.now(timezone.utc)
     away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
@@ -147,7 +153,8 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
     recent = [r[0] for r in con.execute(
         "SELECT content FROM action_queue WHERE content IS NOT NULL ORDER BY id DESC LIMIT 50")]
     enq = 0
-    for post in _unqueued_posts(con):
+    min_velocity = cfg["discovery"].get("min_velocity", 0.1)
+    for post in _unqueued_posts(con, follower_band, min_velocity):
         if score_post(post, cfg, now) < min_score:
             continue
         cands = draft_fn(post, cfg)

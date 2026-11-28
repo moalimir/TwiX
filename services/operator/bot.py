@@ -1,4 +1,4 @@
-"""Telegram control bot (python-telegram-bot v21). Live-only, config-gated.
+"""Telegram control bot (python-telegram-bot). Live-only, config-gated.
 
 LIVE / UNVERIFIED: needs TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID and the `telegram`
 package; not exercised by the offline tests. telegram is imported lazily so the rest

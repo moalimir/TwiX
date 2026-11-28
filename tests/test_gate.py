@@ -100,6 +100,33 @@ def test_process_new_enqueue_idempotent(tmp_path: Path) -> None:
     assert gate.process_new(con, CFG, draft_fn=stub_draft, critic_fn=stub_critic) == 0
 
 
+def test_process_new_only_drafts_eligible_enriched_posts(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    with con:
+        con.executemany(
+            """INSERT INTO discovered_posts
+               (tweet_id, text, top_replies, velocity, posted_at, author_follower_count)
+               VALUES (?, 'Framework tradeoffs under load', ?, ?, ?, ?)""",
+            [
+                ("eligible", "[]", 1.0, FRESH, 2000),
+                ("legacy", "[]", 1.0, FRESH, None),
+                ("out_of_band", "[]", 1.0, FRESH, 1999),
+                ("unenriched", None, 1.0, FRESH, 2500),
+                ("low_traction", "[]", 0.05, FRESH, 3000),
+            ],
+        )
+    drafted = []
+
+    def draft(row, cfg):
+        drafted.append(row["tweet_id"])
+        return [GOOD]
+
+    assert gate.process_new(con, CFG, now=NOW, draft_fn=draft, critic_fn=lambda *_: (None, False),
+                            follower_band=(2000, 15000)) == 1
+    assert drafted == ["eligible"]
+    con.close()
+
+
 def test_scorer() -> None:
     assert score_post(_post(), CFG, NOW) >= 0.35
     stale = _post(posted_at=(NOW - timedelta(minutes=90)).isoformat())
@@ -115,4 +142,6 @@ if __name__ == "__main__":
     test_scorer()
     with tempfile.TemporaryDirectory() as d:
         test_process_new_enqueue_idempotent(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_process_new_only_drafts_eligible_enriched_posts(Path(d))
     print("all gate tests passed")

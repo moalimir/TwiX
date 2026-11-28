@@ -1,8 +1,6 @@
 """twix-worker: ingestion + intelligence. No write privilege.
 
-Phase 1: twscrape read pipeline (list poll + search + context enrich + candidate
-harvest). Intelligence stages (scoring, drafting, gates) are still stubs.
-Run (dev):  python -m services.worker.main [--once]
+Run (dev):  python -m services.worker.main [--once] [--discovery-only]
 """
 from __future__ import annotations
 
@@ -19,7 +17,7 @@ from services.worker import ingest
 log = logging.getLogger("twix.worker")
 
 
-async def run(once: bool = False) -> None:
+async def run(once: bool = False, discovery_only: bool = False) -> None:
     cfg = settings()
     api = ingest.make_api()
     while True:
@@ -28,8 +26,10 @@ async def run(once: bool = False) -> None:
             if mode(con) == "PAUSED":
                 log.info("PAUSED — skipping ingestion cycle")
             else:
-                n_posts, n_cand = await ingest.run_cycle(api, con, cfg)
-                n_drafts = gate.process_new(con, cfg)
+                n_posts, n_cand, band = await ingest.run_cycle(api, con, cfg)
+                n_drafts = 0
+                if not discovery_only and band is not None:
+                    n_drafts = gate.process_new(con, cfg, follower_band=band)
                 log.info("cycle done — posts=%d candidates=%d drafts=%d", n_posts, n_cand, n_drafts)
         except Exception as e:  # ingestion must never crash the loop
             log.exception("ingestion cycle failed: %s", e)
@@ -50,8 +50,9 @@ def main() -> None:
     )
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    ap.add_argument("--discovery-only", action="store_true", help="skip drafting and queue creation")
     args = ap.parse_args()
-    asyncio.run(run(once=args.once))
+    asyncio.run(run(once=args.once, discovery_only=args.discovery_only))
 
 
 if __name__ == "__main__":
