@@ -35,6 +35,12 @@ gate:
   critic_tier2_threshold_away: 9.0
   critic_discard_below: 7.0
 
+llm:
+  provider: auto          # auto|ollama|openrouter (auto: openrouter if OPENROUTER_API_KEY set, else ollama)
+  model: "llama3.1"       # ollama model name or openrouter model id
+  max_candidates: 3       # drafts generated per post
+  min_post_score: 0.35    # skip drafting posts scoring below this
+
 budgets:
   # Starting defaults, NOT fixed targets — real volume is unknown up front; calibrate per account.
   active:

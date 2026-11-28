@@ -13,6 +13,7 @@ import random
 
 from services.common.config import settings
 from services.common.db import connect, mode
+from services.intelligence import gate
 from services.worker import ingest
 
 log = logging.getLogger("twix.worker")
@@ -28,7 +29,8 @@ async def run(once: bool = False) -> None:
                 log.info("PAUSED — skipping ingestion cycle")
             else:
                 n_posts, n_cand = await ingest.run_cycle(api, con, cfg)
-                log.info("cycle done — posts=%d candidates=%d", n_posts, n_cand)
+                n_drafts = gate.process_new(con, cfg)
+                log.info("cycle done — posts=%d candidates=%d drafts=%d", n_posts, n_cand, n_drafts)
         except Exception as e:  # ingestion must never crash the loop
             log.exception("ingestion cycle failed: %s", e)
         finally:
