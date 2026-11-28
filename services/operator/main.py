@@ -1,39 +1,74 @@
 """twix-operator: control bot (Telegram) + scheduler/dispatcher.
 
-The ONLY privileged process — the sole invoker of the XActions browser worker.
-Scaffold entrypoint — bot handlers and dispatch loop are not yet implemented.
+The ONLY privileged process — the sole invoker of the executor (dry-run by default,
+XActions when live). Runs the scheduler loop and, when a token is set, the Telegram
+bot concurrently.
 Run (dev):  python -m services.operator.main
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import random
 
 from services.common.config import settings
-from services.common.db import connect, mode
+from services.common.db import connect
+from services.operator import bot, scheduler
+from services.operator.executor import make_executor
 
 log = logging.getLogger("twix.operator")
 
 
-async def scheduler_tick(cfg: dict) -> None:
-    con = connect()
-    try:
-        if mode(con) == "PAUSED":
-            log.info("PAUSED — no writes this tick")
-            return
-        # TODO(phase3): expire overdue PENDING_REVIEW; promote eligible Tier 2;
-        #   check rolling 24h caps vs execution_ledger; pop ONE ready action;
-        #   invoke XActions; append ledger; enforce randomized cooldown.
-        log.warning("scaffold: scheduler/dispatch not implemented yet")
-    finally:
-        con.close()
+async def scheduler_loop(cfg: dict) -> None:
+    executor = make_executor(cfg)
+    while True:
+        res: dict = {}
+        con = connect()
+        try:
+            res = scheduler.dispatch_one(con, cfg, executor)
+            if res.get("status") not in ("idle", "paused"):
+                log.info("tick: %s", res)
+        except Exception as e:  # a dispatch bug must not kill the loop
+            log.exception("dispatch failed: %s", e)
+        finally:
+            con.close()
+        if res.get("status") in ("executed", "dry_run"):
+            lo, hi = cfg["budgets"]["active"]["cooldown_minutes"]   # inter-action cooldown
+        else:
+            lo, hi = cfg["execution"]["scheduler_tick_minutes"]     # idle tick
+        await asyncio.sleep(random.uniform(lo, hi) * 60)
+
+
+async def notify_loop(app, cfg: dict) -> None:
+    seen: set = set()
+    while True:
+        try:
+            await bot.push_new_cards(app, cfg, seen)
+        except Exception as e:
+            log.exception("notify failed: %s", e)
+        await asyncio.sleep(20)
 
 
 async def run() -> None:
     cfg = settings()
-    log.info("operator up — auto_release default off; review posture = batch")
-    # TODO(phase3): run Telegram bot task + scheduler loop concurrently
-    await scheduler_tick(cfg)
+    tasks = [asyncio.create_task(scheduler_loop(cfg))]
+    app = None
+    if bot.enabled():
+        app = bot.build_app(cfg)
+        await app.initialize()
+        await app.start()
+        await app.updater.start_polling()
+        tasks.append(asyncio.create_task(notify_loop(app, cfg)))
+        log.info("telegram bot started")
+    else:
+        log.warning("TELEGRAM_BOT_TOKEN unset — bot disabled, running scheduler only")
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        if app is not None:
+            await app.updater.stop()
+            await app.stop()
+            await app.shutdown()
 
 
 def main() -> None:

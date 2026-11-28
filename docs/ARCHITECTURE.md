@@ -144,7 +144,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, recip
 | `critic_score` | nullable when critic disabled |
 | `linter_flags` | JSON |
 | `injection_flag` | boolean; blocks auto-release when set |
-| `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` |
+| `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` · `DRY_RUN` |
 | `created_at` · `auto_release_at` · `expires_at` | |
 | `executed_tweet_id` | set on execution |
 | `source` | `discovered` · `manual` · `ideation` |

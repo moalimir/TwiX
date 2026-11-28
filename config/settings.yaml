@@ -64,6 +64,8 @@ execution:
   xactions:
     bulk_enabled: false
     dm_enabled: false
+    command: null          # XActions CLI, e.g. ["node","xactions","{action}","--text","{content}","--target","{target}"]
+    timeout: 120
 
 content:                           # Telegram-submitted / scheduled originals
   evergreen_buffer_min: 5          # keep >= N pre-approved originals queued for dead windows

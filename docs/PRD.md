@@ -84,7 +84,7 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-E5** Caps are enforced from the ledger (source of truth), never from an in-process counter.
 - **FR-E6 — Triggered warm-up.** Do not queue a follow on a fixed timer. Require a prior warm-up interaction (reply or like) AND a positive response from the target (they liked or replied); only then queue the follow.
 - **FR-E7 — Golden-hour scheduling.** Prefer posting original content when the operator's own audience is most active (derived from historical engagement timing), within waking hours.
-- **FR-E8 — Dry-run.** A config flag runs execution in dry-run: intended actions are logged to `audit_log` (`kind=dry_run`), never sent and never written to `execution_ledger`. This is the day-0 default.
+- **FR-E8 — Dry-run.** A config flag runs execution in dry-run: intended actions are logged to `audit_log` (`kind=dry_run`), never sent and never written to `execution_ledger`. The queue item moves to a terminal `DRY_RUN` status so it is not re-dispatched. This is the day-0 default.
 - **FR-E9 — Strategy portfolio + bandit.** Maintain several growth plays (early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow). Tag each action with `action_queue.strategy`. A multi-armed bandit over `outcomes` shifts daily budget toward what converts for this account/niche (explore/exploit), always bounded by the hard caps.
 - **FR-E10 — Adaptive mix + freshness.** The reply:post ratio (~70/30 baseline) and the freshness window adapt from observed outcomes rather than staying fixed, within ceilings.
 
