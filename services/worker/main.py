@@ -1,32 +1,44 @@
 """twix-worker: ingestion + intelligence. No write privilege.
 
-Scaffold entrypoint — pipeline stages are not yet implemented.
-Run (dev):  python -m services.worker.main
+Phase 1: twscrape read pipeline (list poll + search + context enrich + candidate
+harvest). Intelligence stages (scoring, drafting, gates) are still stubs.
+Run (dev):  python -m services.worker.main [--once]
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
+import random
 
 from services.common.config import settings
 from services.common.db import connect, mode
+from services.worker import ingest
 
 log = logging.getLogger("twix.worker")
 
 
-async def run() -> None:
+async def run(once: bool = False) -> None:
     cfg = settings()
-    con = connect()
-    try:
-        log.info(
-            "worker up — mode=%s, list_poll=%smin",
-            mode(con), cfg["discovery"]["list_poll_minutes"],
-        )
-        # TODO(phase1): List poller + search collector + context enricher (twscrape)
-        # TODO(phase2): scorer + drafter + injection screen + linter + critic
-        log.warning("scaffold: ingestion/intelligence not implemented yet")
-    finally:
-        con.close()
+    api = ingest.make_api()
+    while True:
+        con = connect()
+        try:
+            if mode(con) == "PAUSED":
+                log.info("PAUSED — skipping ingestion cycle")
+            else:
+                n_posts, n_cand = await ingest.run_cycle(api, con, cfg)
+                log.info("cycle done — posts=%d candidates=%d", n_posts, n_cand)
+        except Exception as e:  # ingestion must never crash the loop
+            log.exception("ingestion cycle failed: %s", e)
+        finally:
+            con.close()
+        if once:
+            return
+        base = cfg["discovery"]["list_poll_minutes"]
+        delay = random.uniform(base * 0.8, base * 1.2) * 60  # jitter ~20-30 min
+        log.info("sleeping %.1f min", delay / 60)
+        await asyncio.sleep(delay)
 
 
 def main() -> None:
@@ -34,7 +46,10 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
-    asyncio.run(run())
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    args = ap.parse_args()
+    asyncio.run(run(once=args.once))
 
 
 if __name__ == "__main__":
