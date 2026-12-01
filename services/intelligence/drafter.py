@@ -120,7 +120,12 @@ def draft(row: dict, cfg: dict) -> list[Draft]:
     prompt = build_prompt(row)
     if prompt is None:
         return []
-    out = llm.complete(prompt, cfg, system=_load("drafter.md"))
+    # Overlay the matching voice profile when present (post voice for originals, Sharp Peer for replies/quotes).
+    system = _load("drafter.md")
+    voice = PROMPTS / ("post_voice.md" if row.get("source") == "ideation" else "sharp_peer.md")
+    if voice.is_file():
+        system = system + "\n\n" + voice.read_text(encoding="utf-8")
+    out = llm.complete(prompt, cfg, system=system)
     candidates = parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3),
                                   source=row.get("source", "discovered"))
     if out is not None and out.strip() != "SKIP" and not candidates:

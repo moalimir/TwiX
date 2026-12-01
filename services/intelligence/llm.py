@@ -1,4 +1,4 @@
-"""LLM provider: local Ollama or OpenRouter, via httpx. Fail-safe.
+"""LLM provider: local Ollama, OpenRouter, or an OpenAI-compatible gateway, via httpx. Fail-safe.
 
 `complete` returns None on any error so the gate can skip rather than crash. httpx
 is imported lazily so the deterministic gate and its tests need no network or dep.
@@ -26,6 +26,11 @@ def resolve_provider(cfg: dict) -> str | None:
         if options.get("hosted_public_prompts") is True and os.environ.get("OPENROUTER_API_KEY"):
             return "openrouter"
         return None
+    if prov == "gateway":
+        # Hosted inference behind a local port still leaves the machine: same opt-in guard.
+        if options.get("hosted_public_prompts") is True and options.get("gateway_url"):
+            return "gateway"
+        return None
     if prov in ("ollama", "auto"):
         return "ollama"
     return None
@@ -37,7 +42,7 @@ def available(cfg: dict) -> bool:
 
 def local_seed_config(cfg: dict) -> dict:
     options = cfg.get("llm", {})
-    if options.get("provider") != "openrouter":
+    if options.get("provider") not in ("openrouter", "gateway"):
         return cfg
     return {**cfg, "llm": {**options, "provider": "ollama",
                           "model": options.get("local_ideation_model", LOCAL_MODEL), "critic_model": None}}
@@ -71,6 +76,20 @@ def complete(prompt: str, cfg: dict, system: str | None = None) -> str | None:
                 headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
                 json={"model": model, "messages": messages},
                 timeout=60,
+            )
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"]
+        elif provider == "gateway":
+            base = cfg.get("llm", {}).get("gateway_url", "").rstrip("/")
+            headers = {}
+            key = os.environ.get("LLM_GATEWAY_API_KEY")
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            r = httpx.post(
+                f"{base}/chat/completions",
+                headers=headers,
+                json={"model": model, "messages": messages},
+                timeout=120,
             )
             r.raise_for_status()
             content = r.json()["choices"][0]["message"]["content"]

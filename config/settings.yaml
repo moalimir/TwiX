@@ -39,9 +39,10 @@ gate:
   critic_discard_below: 7.0
 
 llm:
-  provider: auto          # auto and ollama use local Ollama. OpenRouter is explicit.
-  hosted_public_prompts: false  # enable only for discovery with shareable sources and voice samples
-  model: "llama3.1"       # ollama model name or openrouter model id
+  provider: auto          # auto/ollama = local Ollama. openrouter and gateway are explicit hosted providers.
+  hosted_public_prompts: false  # required for openrouter/gateway; enable only for discovery with shareable sources and voice samples
+  gateway_url: null       # OpenAI-compatible base URL (e.g. http://localhost:3000/v1) for provider: gateway; auth via LLM_GATEWAY_API_KEY
+  model: "llama3.1"       # ollama model name, openrouter model id, or gateway model id
   local_ideation_model: "llama3.1"  # local seed model when discovery uses OpenRouter
   embedding_model: "nomic-embed-text"  # local Ollama model, including when drafting uses OpenRouter
   critic_model: null      # optional separate model on the configured chat provider
