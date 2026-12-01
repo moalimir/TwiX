@@ -31,7 +31,7 @@ only two edges: new **source adapters** and new **action types**.
 
 | Lane | Content | Source | Action type | LLM role | Automated |
 | --- | --- | --- | --- | --- | --- |
-| A Visual | tutorials, image cards, PDF, HTML | operator, by hand | `post_with_media` | caption draft; optional local card render | Semi — operator uploads by hand |
+| A Visual | tutorials, image cards, PDF, HTML | operator forwards image+caption to the bot; or by hand | `post` + media | optional caption draft / card render | Queue + dry-run yes; live gated on adapter |
 | B Curated take | AI news with the operator's angle | watched X accounts (Telegram later) | `quote` | filter, rank, dedup, draft take | Yes, review-gated |
 | C Hard reply | comments, disagreements, corrections | inbound or selected public thread | `reply` | drafted via gateway | Yes, review-gated |
 | D Original text | GitHub finds, cheatsheets, summaries | GitHub API (trending/README); operator submit | `post` | draft post | Yes, review-gated |
@@ -48,12 +48,12 @@ Grounded in the current code:
   and drafting, not new write plumbing.**
 - `retweet` exists at no layer. Pure retweet carries no voice. **Dropped in
   favor of `quote`** (lane B), which adds the operator's take.
-- Media exists at no layer: no media column in `action_queue`, no media
+- Media has no layer today: no media column in `action_queue`, no media
   placeholder in the XActions command template, executor passes text `content`
-  only. **Lane A stays manual.** Automating it would need a schema column, an
-  executor placeholder, a render step (PDF to page-images, HTML to screenshot),
-  and — unverified — an XActions CLI that performs X media upload. Out of scope
-  until that external capability is confirmed.
+  only. **Phase 6 adds the queue, review, and dry-run layers** (bot photo
+  ingest, a nullable media column, an executor placeholder), reusing `post`
+  rather than a new action type. **Live media posting stays gated** on an
+  external XActions CLI that can perform X media upload, which is unverified.
 - XActions is an operator-configured subprocess CLI returning one JSON
   confirmation; its command is currently unset, so the live write path is
   unverified. This is a known gap, not new code.
@@ -61,8 +61,10 @@ Grounded in the current code:
 ### Media reality
 
 X embeds image and video only. PDF becomes rendered page-images or a link; HTML
-becomes a screenshot or a link. Lane A posts are produced and uploaded by the
-operator by hand; TwiX may draft the caption only.
+becomes a screenshot or a link. The operator forwards an image with a caption to
+the bot (or posts by hand); TwiX queues, reviews, and dry-runs it, and may draft
+the caption or render a markdown card to PNG. Live posting waits on a
+media-capable adapter.
 
 ## Voice profiles
 
@@ -191,13 +193,38 @@ Keep manual sending available throughout. **Exit:** the gateway lanes raise
 acceptance or cut editing effort without adding factual corrections, within
 acceptable latency and cost.
 
+### 6. Media posts via Telegram forward (lane A)
+
+Let the operator forward an image with a caption to the bot and have TwiX queue,
+review, and dry-run it as a `post` with media — reusing the `post` write type,
+not a new action type, so caps, scheduler, and gate stay untouched. Four pieces:
+
+- **Bot ingest:** a `MessageHandler(filters.PHOTO | filters.Document.IMAGE)` in
+  `bot.py` downloads the Telegram file to a local path, takes `message.caption`,
+  and enqueues a `post` row referencing the path.
+- **Schema:** one nullable `media_paths` column on `action_queue` (a JSON list of
+  local file paths, not blobs); idempotent add in `init_db.py`.
+- **Executor:** a `{media}` placeholder in the XActions command template so the
+  CLI receives the paths; the confirmation path is unchanged (still a `tweet_id`).
+- **Gate:** a lint branch for media posts (caption length, require at least one
+  file).
+
+These pieces are adapter-independent: the whole forward → queue → review →
+`DRY_RUN` path builds and tests offline now, with a focused test. **Live posting
+is gated** on the external XActions CLI actually performing X media upload
+(chunked INIT/APPEND/FINALIZE to a `media_id` attached to the tweet); TwiX only
+passes paths. Live media is a real write, so it keeps human approval and the same
+canary verification as any send. **Exit:** a forwarded image is queued, reviewed,
+and reaches `DRY_RUN`; live posting is enabled only once a media-capable adapter
+is confirmed and canary-verified.
+
 ## Deferred / out of scope
 
-- **Media automation (lane A).** Needs schema + executor + render + a verified
-  media-capable XActions CLI. Revisit only after that capability is confirmed.
-  Until then the operator posts visuals by hand; TwiX drafts the caption and may
-  render a markdown cheatsheet card to PNG locally (Playwright) and send the
-  image to Telegram. The operator still uploads by hand, so the media rule holds.
+- **Live media posting.** The forward → queue → review → dry-run path ships in
+  Phase 6; going live is gated on a verified media-capable XActions CLI. Until
+  then media reaches `DRY_RUN` only, and the operator can still post by hand. An
+  optional local markdown-to-PNG card render (Playwright) sent to Telegram is a
+  convenience on top.
 - **Retweet.** Use `quote` instead.
 - **Telegram-channel news source.** Add later as a second source adapter; no
   pipeline change required.
@@ -235,3 +262,25 @@ acceptable latency and cost.
 - Adaptive components (the strategy bandit and reach-decay breaker) need many
   matured outcomes to move, which take time at low volume. Keep them running per
   the objectives, but read their output as provisional until enough data exists.
+
+## Behavioral humanization
+
+Two layers, split by where the behavior lives:
+
+- **Timing — TwiX, already present.** The scheduler executes only within
+  `waking_hours`, jitters its tick (`scheduler_tick_minutes`), randomizes the
+  cooldown between actions (`cooldown_minutes`), jitters discovery polling
+  (`list_poll_minutes`), and caps per-type daily volume from the durable ledger.
+  Extend only if a gap shows: optional jitter on the daily caps and occasional
+  skipped slots so volume is not suspiciously flat.
+- **In-session browser behavior — XActions adapter, not TwiX.** Mouse paths,
+  typing cadence, scroll, dwell, and non-deterministic element interaction happen
+  inside the browser session, which TwiX does not drive — it shells out to the
+  adapter CLI and reads one JSON confirmation. So human-like interaction is an
+  **adapter requirement**, listed alongside the adapter's other capabilities
+  (media upload, confirmation contract). TwiX has no browser and cannot add mouse
+  movement; do not plan it as TwiX code.
+
+This is pacing to stay within human norms for one human-approved account, not a
+way to bypass X rules. Automated posting that X requires approval for still needs
+it; humanization does not grant that permission.
