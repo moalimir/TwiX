@@ -34,7 +34,7 @@ only two edges: new **source adapters** and new **action types**.
 | A Visual | tutorials, image cards, PDF, HTML | operator forwards image+caption to the bot; or by hand | `post` + media | optional caption draft / card render | Queue + dry-run yes; live gated on adapter |
 | B Curated take | AI news with the operator's angle | watched X accounts (Telegram later) | `quote` | filter, rank, dedup, draft take | Yes, review-gated |
 | C Hard reply | comments, disagreements, corrections | inbound or selected public thread | `reply` | drafted via gateway | Yes, review-gated |
-| D Original text | GitHub finds, cheatsheets, summaries | GitHub API (trending/README); operator submit | `post` | draft post | Yes, review-gated |
+| D Original text | GitHub finds, cheatsheets, summaries | operator submit; replicate/adapt from curated accounts (lane B) | `post` | draft post | Yes, review-gated |
 
 ## What is already wired vs new
 
@@ -127,23 +127,26 @@ Add the `gateway` provider to `llm.py` (`resolve_provider`, `local_seed_config`,
 `complete`) targeting `{gateway_url}/chat/completions`. Add `config/settings.yaml`
 keys (gateway URL, optional auth env var) and `.env.example` entries. Enforce
 strict raw-JSON output; `complete()` returns `None` on timeout/auth/rate-limit so
-the gate defers cleanly. Add the two voice-profile prompts in `config/prompts/`.
-Fill `config/prompts/persona_examples.md` from the operator's X archive export
-(real posts) before judging draft quality — today it holds only placeholders, so
-every draft inherits generic voice. The same export yields historical engagement
-times for golden-hour scheduling (FR-E7), with no scraping.
-**Exit:** an offline fake and a configured gateway both return valid drafts; no
-provider configured leaves the path off.
+the gate defers cleanly. The `gateway` provider, the settings/env keys, and the
+two voice-profile prompts (Sharp Peer for replies/quotes, formal for originals)
+are landed on `feat/content-engine`. Remaining: fill
+`config/prompts/persona_examples.md` with at least three real samples — drawn
+from a reference account the operator designates, since the operator has no prior
+content of this kind — before judging draft quality; today it holds only
+placeholders, so every draft inherits generic voice.
+**Exit:** an offline fake and a configured gateway both return valid drafts (met);
+real 9Router endpoint and persona samples pending.
 
 ### 2. Original text posts (lane D)
 
-Reuse the existing `post` write path. Primary source = a **GitHub API adapter**
-(trending / fast-rising repos plus README text; free, official, no scraping);
-operator submit (`enqueue_manual`, already `post`) also feeds it. Draft via the
-gateway in post voice, run the existing gate (lint, dedup, grounding), write one
-`PENDING_REVIEW` row, review in Telegram, finish in `DRY_RUN`. Add a
+Reuse the existing `post` write path. Source = operator submit
+(`enqueue_manual`, already `post`), plus content replicated or adapted from the
+curated accounts that lane B already surfaces — no dedicated GitHub adapter,
+since many accounts already post trending repos and lane B covers them. Draft
+via the gateway in post voice, run the existing gate (lint, dedup, grounding),
+write one `PENDING_REVIEW` row, review in Telegram, finish in `DRY_RUN`. Add a
 **deterministic grounding check**: every number, version, or benchmark in a
-draft must appear verbatim in the fetched source (README or abstract) — a regex
+draft must appear verbatim in the cited source the operator supplied — a regex
 check, no LLM — because a wrong fact posted as the operator's own is the costliest
 failure. Still cite the repo/paper. Configure and verify the live XActions `post`
 command with a single human-approved canary; this send-path work runs in parallel
