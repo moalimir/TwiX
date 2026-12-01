@@ -10,7 +10,9 @@ Grow one X account on CS/AI/ML topics (niche or trending GitHub projects, ML
 cheatsheets, interesting AI news) with high-quality posts in the operator's
 voice. The machine sources and drafts; the operator judges and approves every
 send. Optimize for low operator time, not volume. Growth comes from signal and
-consistency.
+consistency. Lean on a few recurring named formats (for example "Repo of the
+day" or a weekly cheatsheet): consistent formats build an audience faster than
+ad-hoc posts and give the learning loop a meaningful arm later.
 
 ## Core design: one pipeline, many sources and action types
 
@@ -29,10 +31,10 @@ only two edges: new **source adapters** and new **action types**.
 
 | Lane | Content | Source | Action type | LLM role | Automated |
 | --- | --- | --- | --- | --- | --- |
-| A Visual | tutorials, image cards, PDF, HTML | operator, by hand | `post_with_media` | caption draft only | No — manual, caption-only |
+| A Visual | tutorials, image cards, PDF, HTML | operator, by hand | `post_with_media` | caption draft; optional local card render | Semi — operator uploads by hand |
 | B Curated take | AI news with the operator's angle | watched X accounts (Telegram later) | `quote` | filter, rank, dedup, draft take | Yes, review-gated |
 | C Hard reply | comments, disagreements, corrections | inbound or selected public thread | `reply` | drafted via gateway | Yes, review-gated |
-| D Original text | GitHub finds, cheatsheets, summaries | operator submit; trending feed later | `post` | draft post | Yes, review-gated |
+| D Original text | GitHub finds, cheatsheets, summaries | GitHub API (trending/README); operator submit | `post` | draft post | Yes, review-gated |
 
 ## What is already wired vs new
 
@@ -66,11 +68,25 @@ operator by hand; TwiX may draft the caption only.
 
 Two profiles, selected by `action_type` in the drafter prompt:
 
-- **Post voice** (`post`, `quote`): formal, sharp, concise. Avoid AI-slop tells
-  (hedging, filler openers, listicle padding, em-dash sprawl, "it's not just X,
-  it's Y").
-- **Monday voice** (`reply`): sharp, snarky, sarcastic, direct. Only for
-  replies, never originals.
+- **Post voice** (`post`): formal, sharp, concise. Avoid AI-slop tells (hedging,
+  filler openers, listicle padding, em-dash sprawl, "it's not just X, it's Y").
+- **Sharp Peer** (`reply`, `quote`): dry and direct, not sarcastic. This
+  replaces the earlier "Monday" (snarky/sarcastic) voice, because mockery and
+  dunking drive blocks, mutes, and "show less" clicks that cut reach across the
+  whole account. Rules:
+  - Lead with the point; no warm-up, no restating the post.
+  - Add one concrete thing: an edge case, a number from the source, a
+    comparison, or a failure mode.
+  - Disagree with the claim, not the author ("This breaks when…", not "You're
+    wrong"). Dry understatement is fine; sarcasm, mockery, and dunking are out.
+  - Commit to a view — no hedging stacks. One idea per reply.
+  - End with a real question only when the author is the one who can answer it;
+    author replies are the highest-weight engagement signal.
+
+  Alternatives if a different flavor is wanted: **Calm Expert** (neutral,
+  explanatory, zero edge — safest, least memorable) and **Builder Notes**
+  (first-person, experience-led — credible, but never let the model invent
+  experience the operator does not have).
 
 Keep curated voice samples per profile for grounding. The gate already branches
 lint by `action_type`, so no gate change is needed to support both.
@@ -110,17 +126,26 @@ Add the `gateway` provider to `llm.py` (`resolve_provider`, `local_seed_config`,
 keys (gateway URL, optional auth env var) and `.env.example` entries. Enforce
 strict raw-JSON output; `complete()` returns `None` on timeout/auth/rate-limit so
 the gate defers cleanly. Add the two voice-profile prompts in `config/prompts/`.
+Fill `config/prompts/persona_examples.md` from the operator's X archive export
+(real posts) before judging draft quality — today it holds only placeholders, so
+every draft inherits generic voice. The same export yields historical engagement
+times for golden-hour scheduling (FR-E7), with no scraping.
 **Exit:** an offline fake and a configured gateway both return valid drafts; no
 provider configured leaves the path off.
 
 ### 2. Original text posts (lane D)
 
-Reuse the existing `post` write path. Entry = operator submit (`enqueue_manual`,
-already `post`); a trending/GitHub feed adapter is optional later. Draft via the
+Reuse the existing `post` write path. Primary source = a **GitHub API adapter**
+(trending / fast-rising repos plus README text; free, official, no scraping);
+operator submit (`enqueue_manual`, already `post`) also feeds it. Draft via the
 gateway in post voice, run the existing gate (lint, dedup, grounding), write one
-`PENDING_REVIEW` row, review in Telegram, finish in `DRY_RUN`. Add a grounding
-rule: cite the repo/paper, never invent numbers or benchmarks. Then configure
-and verify the live XActions `post` command with a single human-approved canary.
+`PENDING_REVIEW` row, review in Telegram, finish in `DRY_RUN`. Add a
+**deterministic grounding check**: every number, version, or benchmark in a
+draft must appear verbatim in the fetched source (README or abstract) — a regex
+check, no LLM — because a wrong fact posted as the operator's own is the costliest
+failure. Still cite the repo/paper. Configure and verify the live XActions `post`
+command with a single human-approved canary; this send-path work runs in parallel
+and does not block drafting, which reaches `DRY_RUN` with no live path.
 **Exit:** a grounded original post is reviewed and reaches `DRY_RUN`; the live
 `post` canary is confirmed against X and the ledger.
 
@@ -153,17 +178,26 @@ drafts locally with no send path.
 
 Compare routine drafting with the gateway on the same difficult cases. Record
 operator acceptance, editing time, factual corrections, model calls, and latency.
-Set per-type daily caps and cadence (operator-chosen; suggested start low and
-conservative, e.g. 1–3 original posts/day, review-gated, until signal is
-measured). Keep manual sending available throughout. **Exit:** the gateway lanes
-raise acceptance or cut editing effort without adding factual corrections, within
+Keep per-type caps at the PRD and `settings.yaml` objectives (writes, follows,
+warm-ups, unfollows unchanged); the operator tunes cadence within them, and
+dry-run stays on until the send path is verified. **Learn from edits:** store
+each draft beside the operator's final approved text and use the best
+before/after pairs as few-shot voice examples — at this volume these pairs are a
+denser, faster voice signal than sparse engagement outcomes, and they feed the
+existing learning loop rather than replace the growth objectives. Add
+**review-cost metrics** to `/stats`: median seconds per approval and the
+approve / edit / drop split — the real measure of the low-operator-time goal.
+Keep manual sending available throughout. **Exit:** the gateway lanes raise
+acceptance or cut editing effort without adding factual corrections, within
 acceptable latency and cost.
 
 ## Deferred / out of scope
 
 - **Media automation (lane A).** Needs schema + executor + render + a verified
   media-capable XActions CLI. Revisit only after that capability is confirmed.
-  Until then: operator posts visuals by hand, TwiX drafts captions only.
+  Until then the operator posts visuals by hand; TwiX drafts the caption and may
+  render a markdown cheatsheet card to PNG locally (Playwright) and send the
+  image to Telegram. The operator still uploads by hand, so the media rule holds.
 - **Retweet.** Use `quote` instead.
 - **Telegram-channel news source.** Add later as a second source adapter; no
   pipeline change required.
@@ -195,3 +229,9 @@ acceptable latency and cost.
   injection screen, keep embeddings local, send no secrets.
 - Consumer subscriptions routed through a gateway can hit session/rolling limits,
   token expiration, or provider Terms of Service for automated background use.
+- `algo_score` is an engagement estimate: model-guessed probabilities times the
+  pinned xAI weights. Calibrate it against operator ratings before trusting it to
+  rank or gate; until it correlates, treat it as a weak prior, not a selector.
+- Adaptive components (the strategy bandit and reach-decay breaker) need many
+  matured outcomes to move, which take time at low volume. Keep them running per
+  the objectives, but read their output as provisional until enough data exists.
