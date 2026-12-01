@@ -34,6 +34,10 @@ Add a third LLM provider option alongside `ollama` and `openrouter` so TwiX can 
 
 ## Harness-backed intelligence (`llm.py` backend or scheduled agent automation)
 
+The provider and scheduler alternatives below are deferred. The selected
+direction is the on-demand difficult-reply workflow in the
+[implementation plan](IMPLEMENTATION_PLAN.md).
+
 Hook TwiX's intelligence step (`drafter`, `screen`, `critic`) to an existing agent harness (e.g., Antigravity / Antigravity SDK, or headless CLI harnesses such as `claude`, `codex`, or `qwen`) to take advantage of low-cost or subscription-included API capacity.
 
 ### Two integration patterns (not implemented)
@@ -53,3 +57,31 @@ Hook TwiX's intelligence step (`drafter`, `screen`, `critic`) to an existing age
 4. **Embeddings stay on local Ollama.** Harness CLIs/SDKs are optimized for chat turns, not local cosine vectors; `services/intelligence/similarity.py` (`embed()`) should continue using local Ollama (`nomic-embed-text`).
 5. **Strict JSON & quota limits.** Harnesses often wrap responses in markdown prose or code fences (`drafter.parse_candidates` and `critic.screen` require raw JSON), and automated background loops can still hit consumer harness session/weekly limits or Terms of Service restrictions.
 
+---
+
+## Playwright-assisted discovery session refresh
+
+Add an on-demand command that reuses a dedicated, persistent Playwright browser profile for the discovery account. It removes the manual cookie copy-and-paste step when the browser already has a valid session.
+
+1. Open the discovery profile. If X asks for sign-in or verification, the operator completes it in the browser.
+2. Read only the `auth_token` and `ct0` cookies scoped to `x.com` and pass them in memory to the existing `twscrape` importer for `data/accounts.db`.
+3. Run one read-only discovery cycle to verify the session. If a breaker is already active, report it and leave resuming to the operator.
+
+Keep the profile outside the repository and separate from everyday Chrome and the primary publishing profile. Keep cookie values out of command arguments, the clipboard, and logs. Use the command on demand. If X has ended the browser session, the operator signs in again.
+
+[Playwright persistent profiles](https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch-persistent-context)
+
+---
+
+## Harness-assisted replies for difficult conversations
+
+Add an on-demand drafting option for substantive comments, technical disagreements, and sensitive responses to inbound messages. The operator supplies a public thread or selects the message and the relevant conversation history. Routine interactions stay on the simpler path.
+
+- **Build a compact context packet.** Include the thread or message excerpt, relevant replies, the goal of the response, and a few voice samples or operator-approved notes. Look up more context only when it could change the answer.
+- **Decide what to contribute before writing.** Ask the model for the angle and its evidence first. Draft only if there is a useful contribution. Allow the harness to suggest asking a clarifying question, deferring to the operator, or skipping the response.
+- **Keep the operator in control.** Show the draft, supporting context, and important uncertainties. Use TwiX's existing review flow for public replies. For private messages, provide a local preview the operator can copy and send. Hosted processing of private context is outside the planned release.
+- **Keep browser work separate.** Use compact, bounded inputs and give the harness no access to authenticated browser sessions, local secrets, or send tools. Reuse the existing queue and ledger where applicable.
+
+Compare this option with ordinary drafting on the same difficult examples. Measure how often the operator would use the response, editing time, factual corrections, and model calls.
+
+See the [implementation plan](IMPLEMENTATION_PLAN.md) for the selected scope and acceptance tests.

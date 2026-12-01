@@ -121,5 +121,8 @@ def draft(row: dict, cfg: dict) -> list[Draft]:
     if prompt is None:
         return []
     out = llm.complete(prompt, cfg, system=_load("drafter.md"))
-    return parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3),
-                            source=row.get("source", "discovered"))
+    candidates = parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3),
+                                  source=row.get("source", "discovered"))
+    if out is not None and out.strip() != "SKIP" and not candidates:
+        log.warning("Draft model did not return valid candidates. Check that the chat model is instruction-tuned.")
+    return candidates

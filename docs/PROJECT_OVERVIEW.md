@@ -6,11 +6,16 @@
 
 ## 1. What this is
 
-TwiX is a personal, locally-run system that helps one X (Twitter) account grow a credible, high-signal presence in a single domain of the operator's choosing — AI, finance, design, gaming, or any other niche. It discovers timely, high-quality posts to engage with, drafts sharp replies and quote-tweets in the operator's own voice, and routes every outbound action through a human review surface before it is published.
+TwiX helps one operator find worthwhile X conversations and contribute in their
+own voice. Routine discovery and drafts go through the existing Telegram review
+workflow. A planned on-demand harness helps with harder work such as substantive
+comments, technical disagreements, and replies to sensitive inbound messages.
 
 It is explicitly **low-volume and quality-first**: the operator sets conservative daily caps, deliberately far below mass-automation levels. The exact volume is not fixed yet — it is a tunable setting to be calibrated per account. It is not a mass-automation or spam tool, and its design actively works against behaving like one.
 
-It runs entirely on one machine (laptop or home server) with no paid X API tier and no cloud dependency beyond optional LLM API calls.
+The application and its state run on one machine. The bot uses Telegram, and
+discovery uses X. Local drafting and review require no paid X API access.
+Private-message drafts use local inference and a local preview.
 
 ## 2. Why it exists
 
@@ -21,8 +26,8 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 ## 3. Design philosophy
 
 - **Quality over velocity.** Every interaction is filtered for freshness, novelty against the existing thread, and technical substance. Replies and quote-tweets are prioritized over plain reposts.
-- **Human-on-the-Loop, not hands-off.** The operator steers, edits, or vetoes from a phone-friendly surface. The default posture is *review before send*. Unattended auto-release is an opt-in capability, gated behind calibration and safety checks — never the day-one default. The day-0 state is dry-run: writes are simulated and logged, not sent.
-- **Strict identity and privilege isolation.** Read/discovery traffic runs only through cookie-authenticated burner accounts. Write traffic runs only through the operator's primary account via a local browser session. The LLM layer holds zero X credentials and no write tools.
+- **Operator review.** Dry-run is the default. Difficult public replies always require manual approval. For private-message drafts, the operator reviews and sends the response directly in X.
+- **Identity and privilege isolation.** Discovery and publishing identities stay separate. Models and harnesses receive no X credentials or write tools. The scheduler owns any supported live adapter.
 - **Treat the platform as hostile input.** Every piece of scraped content (tweets, bios, replies) is untrusted. It can carry prompt-injection payloads aimed at the drafting LLM. The pipeline fences and screens it accordingly.
 - **Fail-closed.** Any transport anomaly, challenge screen, visibility failure, reach decay, or quality-gate degradation halts all outbound writes until a human clears it.
 - **Minimal moving parts.** Two long-running local processes plus one scheduled auditor, backed by a single SQLite file. No orchestration framework, no message broker, no second datastore of our own.
@@ -35,15 +40,16 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 - Follow-back candidate harvesting and fit scoring.
 - Multi-stage quality gating: deterministic linter, optional LLM critic, prompt-injection screen.
 - A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats.
-- Deterministic, jittered, capped execution of approved actions via local browser automation.
+- Dry-run dispatch with durable caps and history. Any automated public publishing needs a supported adapter and a separate live pilot.
 - Visibility + reach auditing and automatic circuit breakers.
 - Original content: operator-submitted and scheduled posts via the bot, plus seeded ideation drafting.
 - Outcome tracking with a feedback loop that tunes drafting from what actually performs, surfaced as growth stats.
+- On-demand assistance for difficult public replies and operator-selected inbound messages (planned).
 
 ### Out of scope
 - High-volume posting, mass following/unfollowing, or follow-churn tactics.
-- Automated DMs and bulk-automation modules (explicitly disabled).
-- Any paid X API tier.
+- Automated DMs, inbox polling, bulk engagement, and X website scripting by the harness.
+- A paid X API dependency for drafting and manual review.
 - Multi-account operation (one primary account per deployment).
 - Cloud hosting of the pipeline itself.
 
@@ -52,20 +58,20 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | Layer | Technology | Role |
 | --- | --- | --- |
 | Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
-| Execution / write | `nirholas/XActions` (Node.js) | Local-first browser automation + MCP; self-healing GraphQL query-ID discovery; client-transaction signing; speed presets with jitter. Bulk and DM modules disabled. |
+| Execution / write | Dry-run backend and adapter interface | The browser-backed scaffold is unverified. Supported live public publishing is a separate milestone. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
-| Intelligence | Python + Ollama / OpenRouter + local embeddings | Scoring, few-shot drafting in the operator's voice, semantic dedup, optional independent critic. Holds no credentials. |
+| Intelligence | Python + Ollama / OpenRouter + local embeddings | Routine scoring and drafting. The planned harness handles selected difficult cases with bounded context and no execution tools. |
 | Control plane | Telegram bot | Phone-friendly draft cards with inline controls and operational commands. |
 | Process mgmt | `systemd` user units (or `supervisord`) | Supervises two services + one timer with restart + fail-closed startup checks. |
 
-> Dependency note: `twscrape` and `XActions` track a moving platform. Versions are pinned, and a weekly update check pulls upstream fixes. See `ARCHITECTURE.md` §"Dependency management". This is treated as a known, budgeted maintenance cost, not a one-time setup.
+> Discovery depends on changing X behavior. Verify dependency updates before applying them to a running setup. See [architecture](ARCHITECTURE.md#10-dependency-management).
 
 ## 6. The pipeline at a glance
 
 1. **Discover** — burner accounts poll a private curated List and run narrow searches; fresh posts and their thread context land in `state.db`.
 2. **Draft + gate** — the intelligence layer scores a post, drafts 2–3 technical angles in the operator's voice, screens for injection, runs the deterministic linter, and (optionally) an independent critic. Survivors become `PENDING_REVIEW` rows.
-3. **Review** — the Telegram bot pushes a draft card. The operator approves, edits, holds, or drops it. If configured for timed veto and the draft qualifies, it can auto-release when the window elapses.
-4. **Execute** — the scheduler verifies caps and cooldowns, then hands exactly one approved action to the browser worker, logs the result, and waits out a randomized cooldown.
+3. **Review** — the Telegram bot pushes a draft card. The operator approves, edits, holds, or drops it. A difficult private reply stays in a local preview outside this queue.
+4. **Execute** — the scheduler applies caps and cooldowns and records the dry-run result. A separately verified live adapter is required to send an approved public action through TwiX.
 5. **Verify** — the auditor later confirms the action rendered publicly and that aggregate reach has not decayed; otherwise it trips a breaker.
 
 ## 7. Operating modes
@@ -78,9 +84,14 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 
 ## 8. Honest risk statement
 
-Unofficial scraping, cookie reuse, and automated engagement operate **outside X's Terms of Service**. X rotates GraphQL query IDs, updates transaction signing, and enforces anti-automation checkpoints. The circuit breakers and low volume *reduce* the risk of account action; they do not eliminate it. The primary account being grown is also the account that can be suspended. This cost is accepted knowingly, and the system is designed to degrade safely rather than to pretend the risk away.
+Unofficial discovery carries platform and maintenance risk. X prohibits
+scripted website automation and places additional requirements on automated
+replies. The planned harness can draft responses without taking actions on X.
+Review the rules and any required approvals before enabling public publishing
+through a supported API. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
 ## 9. Related documents
 
 - `PRD.md` — product requirements, functional requirements, budgets, acceptance criteria, roadmap.
 - `ARCHITECTURE.md` — system architecture, data model, lifecycle, security model, deployment.
+- [Implementation plan](IMPLEMENTATION_PLAN.md) — verified baseline, delivery phases, tests, and release criteria.

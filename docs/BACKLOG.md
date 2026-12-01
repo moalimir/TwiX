@@ -2,11 +2,10 @@
 
 Items intentionally out of the current build scope, captured so they are not lost.
 
-## Control-plane UX
-- **Telegram Mini App.** A richer, more stylish interface than inline-button cards: a web app inside Telegram for swipe review, live queue, `/stats` charts, and strategy toggles. (Operator note, 2026-11-28.) A local web dashboard reading `state.db` is an alternative.
+## Deferred integrations
 
-## Stealth / tooling ownership
-- **Self-owned stealth.** Vendor `twscrape` and `XActions` as git submodules under `vendor/` behind thin adapters, with a re-appliable patch set (per-session UA/TLS rotation, human timing curves, typo-then-correct typing, viewport/profile variance, daily action-type mix). Do this only where a measured stealth gap bites. See `ARCHITECTURE.md` §10.
+- **Discovery session refresh.** Revisit the Playwright-assisted import if the read-only soak shows that session renewal is a recurring burden. See [Ideas](Idea.md#playwright-assisted-discovery-session-refresh).
+- **Broader harness integration.** Scheduled harness runs and a shared gateway provider are research options. The [implementation plan](IMPLEMENTATION_PLAN.md) starts with on-demand help for difficult conversations.
 
 ## Algorithm scorer hardening
 - Auto-refresh and pin the vendored `xai-org/x-algorithm` ranker; detect drift from production ranking; fall back to the LLM critic when unavailable. See `ARCHITECTURE.md` §10.

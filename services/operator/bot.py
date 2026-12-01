@@ -97,13 +97,14 @@ async def cmd_status(update, context):
         s = stats.format_stats(stats.compute(con))
     finally:
         con.close()
-    lines = [f"Mode {mode}", f"Queue depth {depth}",
+    live = live_enabled(cfg)
+    lines = [f"Mode {mode}", "Dispatch live" if live else "Dispatch dry run", f"Queue depth {depth}",
              f"Evergreen buffer {buffer}/{cfg.get('content', {}).get('evergreen_buffer_min', 5)}"]
     if reason:
         lines.append(f"Breaker {reason}")
     if unresolved:
         lines.append(f"Unresolved action #{unresolved[0]}")
-    if live_enabled(cfg):
+    if live:
         lines.append("Auditor health · " + ("fresh" if auditor_ready else "stale or unavailable"))
     labels = ("writes", "follows", "warm-ups", "unfollows")
     remaining = caps.values() if mode != "PAUSED" else (0, 0, 0, 0)

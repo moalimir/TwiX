@@ -85,7 +85,10 @@ async def run() -> None:
                     raise SystemExit("TELEGRAM_CHAT_ID must identify the bot's private operator chat")
                 phase = "polling startup"
                 await app.start()
-                await app.updater.start_polling(error_callback=bot.log_polling_error)
+                # Telegram keeps the update filter from the last getUpdates call.
+                await app.updater.start_polling(
+                    allowed_updates=["message", "callback_query"], error_callback=bot.log_polling_error
+                )
                 log.info("Telegram bot started")
                 phase = "operator runtime"
                 tasks = [asyncio.create_task(scheduler_loop(cfg)), asyncio.create_task(notify_loop(app, cfg))]

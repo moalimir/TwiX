@@ -138,6 +138,7 @@ def test_telegram_review_dry_run(tmp_path):
         await click(f"hold:{dropped}")
         await click(f"drop:{dropped}")
         await bot.cmd_status(update, context)
+        assert "Dispatch dry run" in messages[-1][0]
         assert "12 writes" in messages[-1][0] and "visibility visible" in messages[-1][0]
 
         await bot.cmd_killswitch(update, context)

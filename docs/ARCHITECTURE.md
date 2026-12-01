@@ -1,6 +1,6 @@
 # TwiX — Architecture
 
-> Local-first, event-driven pipeline on a single SQLite database. Strict identity isolation between read-only scraping and browser-backed writes; the reasoning layer is decoupled from execution privilege; unattended operation is bounded by tiered autonomy and fail-closed breakers.
+> Local-first pipeline with a single SQLite queue and ledger. Reasoning is separate from execution. The on-demand workflow for difficult replies is planned.
 
 This document is the optimized design. It deliberately collapses the earlier six-plane / five-service sketch into **two long-running services plus one scheduled auditor**, because the target volume is deliberately low and human-reviewable (exact caps are tunable and calibrated per account, not fixed up front), which does not justify more moving parts, and fewer parts means fewer failure modes to reason about.
 
@@ -10,12 +10,12 @@ This document is the optimized design. It deliberately collapses the earlier six
 
 These hold everywhere. If a change violates one, the change is wrong.
 
-1. **Identity isolation.** Reads run only through cookie-authenticated **burner** sessions (twscrape). Writes run only through the **primary** account's persistent browser session (XActions) on the residential IP. The two identity sets never mix.
-2. **Privilege separation.** The LLM never holds write tools or X credentials. It emits structured proposals into SQLite. A deterministic Python scheduler is the *only* component that invokes the browser worker.
+1. **Identity isolation.** Current discovery uses dedicated cookie-authenticated accounts through twscrape. A live adapter must verify the designated publishing identity. Keep those credentials separate.
+2. **Privilege separation.** Models return proposals. Application code validates them and owns SQLite writes. The scheduler alone may invoke a configured live adapter.
 3. **Single source of truth.** One SQLite file, `state.db` (WAL), is the ingestion store, the state-machine queue, the dedup index, and the rolling 24h rate ledger. Caps are computed from the durable ledger, never from memory.
 4. **Untrusted platform input.** All scraped content is hostile until proven otherwise. It may carry prompt-injection payloads. It is fenced before drafting and screened after.
 5. **Fail-closed.** Any transport anomaly, challenge, visibility/reach failure, or quality degradation halts *all* writes globally until a human clears it.
-6. **Idempotency.** `UNIQUE(action_type, target_tweet_id)` guarantees no action is queued or executed twice.
+6. **Idempotency.** Queue constraints and atomic claims prevent duplicate dispatch of tracked actions. An uncertain send pauses for reconciliation before any retry.
 
 ## 2. Process topology
 
@@ -41,16 +41,16 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
           │    - search collector        │   │    - inactivity → AWAY           │
           │    - context enricher        │   │  • scheduler / dispatcher        │
           │    - candidate harvester     │   │    - timers, caps, cooldowns     │
-          │  • intelligence              │   │    - invokes XActions (writes)   │
+          │  • intelligence              │   │    - invokes action adapter      │
           │    - scorer                  │   │                                  │
           │    - drafter (LLM, no creds) │   └──────────┬───────────────────────┘
-          │    - injection screen        │              │ subprocess / localhost MCP
+          │    - injection screen        │              │ one claimed action
           │    - linter (+ embeddings)   │              ▼
           │    - optional critic         │     ┌──────────────────────────┐
-          └──────────────┬───────────────┘     │  XActions (Node.js)      │
-                         │ burner sessions      │  primary browser profile │
-                         ▼                      │  residential IP          │
-                  ┌──────────────┐              │  bulk + DM disabled      │
+          └──────────────┬───────────────┘     │  action adapter          │
+                         │ burner sessions      │  dry-run by default      │
+                         ▼                      │  live adapter unset      │
+                  ┌──────────────┐              │  no private messages     │
                   │  X (read)    │              └──────────┬───────────────┘
                   └──────────────┘                         ▼
                                                    ┌──────────────┐
@@ -68,6 +68,29 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
 - The *auditor* is stateless and periodic — a timer, not a daemon.
 
 A larger deployment could split the bot from the scheduler, but at this volume two asyncio tasks in one process are simpler and share the inactivity clock for free.
+
+### 2.1 On-demand difficult replies (planned)
+
+```text
+Operator-selected context → compact context packet → isolated harness + model
+  draft / clarify / skip
+  public draft → reply gate → Tier 3 review → dry-run or supported dispatch
+  private draft → local preview → operator sends in X
+```
+
+The request starts in a local command. Public replies can later use a Telegram
+entry point keyed by a trusted post ID. The editorial skill and approved voice
+examples supply instructions. Source excerpts are fenced data. The harness
+makes one bounded call by default and returns a decision with evidence IDs.
+TwiX owns any optional context lookup for the selected public target. The model
+has no browser, shell, MCP, or write access.
+
+Public proposals use the existing queue with a distinct source, Tier 3, no
+auto-release time, and the existing reply expiry. A stale or unverified target
+can get a local preview. A duplicate cannot replace a tracked reply or quote.
+Private messages and drafts stay out of Telegram, SQLite, and harness
+transcripts. The [implementation plan](IMPLEMENTATION_PLAN.md) defines the
+delivery order and checks.
 
 ## 3. Component responsibilities
 
@@ -105,18 +128,24 @@ Polls on jittered 3–5 minute intervals. Claims occur within configured local w
 3. Check waking hours and the durable cooldown. Promote an eligible Tier 2 item only when auto-release is enabled, the stricter AWAY threshold is met when applicable, the injection flag is clear, and its veto window has elapsed since confirmed card delivery.
 4. Compute rolling 24-hour usage from `execution_ledger` for content writes, follows, combined likes and bookmarks, and unfollows. Skip a capped bucket when another can dispatch.
 5. Claim **at most one** ready action (`APPROVED` or `AUTO_RELEASED`) as `EXECUTING`. Check mode, timestamps, and caps and commit the claim in one SQLite write transaction.
-6. Recheck the claim, mode, and auditor health under SQLite's write lock before starting XActions. Release the lock as soon as the process starts. Pause and kill-switch commands can update the mode while the scheduler waits, and a second scheduler tick skips dispatch. The kill switch reports any claimed action that may still finish.
+6. Recheck the claim, mode, and auditor health under SQLite's write lock before starting the configured adapter. Release the lock as soon as the process starts. Pause and kill-switch commands can update the mode while the scheduler waits, and a second scheduler tick skips dispatch. The kill switch reports any claimed action that may still finish.
 7. On confirmed success, append to `execution_ledger` and mark the row `EXECUTED` in one transaction. A definite pre-send failure marks it `FAILED` and pauses execution. An unknown outcome, including an `EXECUTING` row left over when the sole operator process restarts, moves to `EXECUTION_UNKNOWN` and pauses for reconciliation.
 8. Persist the mode-specific randomized cooldown with the confirmed or dry-run result so a restart preserves pacing.
 
 The scheduler honors `scheduled_for`. Evergreen originals are unscheduled manual posts. They fill quiet windows after ready discovery actions, with a configurable minimum spacing. Unscheduled originals prefer the best waking hour from historical one-hour post outcomes when engagement data is available. `DRY_RUN` is terminal and produces an audit record without spending ledger capacity.
 
-Tier 1 likes and bookmarks share a cap. Discovery warm-up proposals and Tier 1 live dispatch have separate opt-ins. A follow requires an operator-recorded response attached to a confirmed warm-up ledger entry for the same candidate. Periodic unfollow proposals require a recorded negative follow-back check after 14 days, and every unfollow requires human approval.
+The existing dry-run scaffold models capped reactions and relationship actions. The normal follow queue requires an operator-recorded response attached to a confirmed warm-up ledger entry for the same candidate. This rollout leaves Tier 1 live reactions and proactive following disabled.
+
+
 
 Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `outcomes` (arms tagged in `action_queue.strategy`) shifts daily budget toward the winning play within the hard caps; the reply:post mix (~70/30 baseline) and freshness window adapt the same way. The portfolio of plays — early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow — competes, and the bandit grows what converts for this account and niche.
 
-### 3.5 XActions worker (Node.js)
-Invoked locally over subprocess CLI or localhost MCP, one action per call. Executes typing/clicking/quoting/following through the primary account's persistent browser profile. Bulk-automation and DM modules excluded by configuration. Returns the resulting tweet ID or a typed error (challenge, 403/429, expired cookie) that the scheduler maps to a breaker.
+### 3.5 Action adapter contract
+
+The current executor has a dry-run backend and an unconfigured XActions CLI
+scaffold. The rollout requires a supported X API path, verified publishing
+identity, and action-specific policy review. Manual sending is available in X.
+See [X automation rules](https://help.x.com/en/rules-and-policies/x-automation).
 
 The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the newly published ID. For an action that creates no tweet, return `{"ok":true}`. The `{target}` placeholder passes the user ID for follow or unfollow and the tweet ID for other targeted actions. Adapters can also use `{target_user_id}` and `{target_tweet_id}` explicitly. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` so the claim is durable before the adapter starts.
 
@@ -175,13 +204,16 @@ Per-executed-content engagement samples (likes, replies, and reposts including q
 
 ## 5. Autonomy tiers and the critic mapping
 
-| Tier | Covered actions | Unattended behavior |
+| Tier | Covered actions | Rollout behavior |
 | --- | --- | --- |
-| **1 Full auto** | discovery, scoring, warm-up likes, bookmarks | runs within caps + jitter, no card |
-| **2 Timed veto** (opt-in) | high-confidence replies (15–25 min), quotes/vetted follows (2–4h) | auto-releases at timer if un-vetoed, before `expires_at`, `injection_flag` clear |
-| **3 Human-only** | original posts/threads, mega-account replies, borderline drafts, unfollows | holds until approved, else `EXPIRED` |
+| **1 Background** | Discovery and scoring. The existing reaction scaffold can be exercised in dry-run. | Tier 1 live dispatch stays off. |
+| **2 Timed veto** | Existing routine mechanism. | Off for this rollout. |
+| **3 Human-only** | Public drafts requiring review, including every difficult reply. | Holds until approved or expires. |
 
-Critic → tier: `≥8.5` (`≥9.0` AWAY) → Tier 2 eligible; `7.0–8.4` → Tier 3; `<7.0` → discard + log. **With the critic disabled, everything is Tier 3.** Auto-release (`system_state.auto_release_enabled`) is **OFF on fresh install** and unlocked only after the operator validates draft quality and reply visibility. **Below all tiers sits dry-run** (`execution.dry_run`): the day-0 state where even approved actions are only logged, never sent. Live writes are enabled explicitly after dry-run review.
+The critic can score routine candidates. A high score does not change the
+review requirement for difficult replies. Dry-run logs approved actions without
+sending them. Live writes require explicit operator approval and a verified
+adapter. Private drafts never enter dispatch.
 
 ## 6. Security model
 
@@ -193,15 +225,21 @@ A hostile tweet in the feed can embed instructions aimed at the drafter ("ignore
 - **Flag + block.** Set `injection_flag`; a set flag blocks auto-release and forces human review.
 - **Breaker.** A spike in injection flags trips PAUSED.
 
-### 6.2 Identity and IP isolation
-- Burners read; the primary writes. Credentials never cross.
-- **Open issue:** if burners and the primary egress from the same residential IP, X can correlate them. Options: route burners through a separate proxy (stronger isolation, more maintenance) or accept correlation (simpler, higher linkage risk). Decide per threat tolerance; documented in PRD §10.
+### 6.2 Identity isolation
+
+Discovery credentials and the publishing identity stay separate. The operator
+verifies the account before a manual send. A live adapter must verify its
+publishing identity and stop on a mismatch.
 
 ### 6.3 Privilege separation
-The LLM emits text into SQLite and nothing else. Only the scheduler invokes XActions. This bounds the blast radius of a bad draft to "a proposal a human can still veto" rather than "an action already taken" — except where auto-release is explicitly enabled, which is why §6.1's checks gate it.
+
+Models return text to application code. Only the scheduler invokes a live
+adapter. Difficult replies require enforced harness isolation with no tools,
+inherited MCP connections, or retained transcripts. A working directory alone
+does not isolate credentials or files.
 
 ### 6.4 Secrets
-Burner cookies, the primary browser profile, LLM API keys, and the Telegram token live in a local config/secret store, never logged, never sent to any LLM.
+Burner cookies, the dry-run by default     , LLM API keys, and the Telegram token live in a local config/secret store, never logged, never sent to any LLM.
 
 ## 7. End-to-end lifecycle
 
@@ -209,7 +247,7 @@ Burner cookies, the primary browser profile, LLM API keys, and the Telegram toke
 2. **Synthesis + gating:** intelligence drafts, fences/screens for injection, lints, optionally scores; inserts a `PENDING_REVIEW` row with tier, `auto_release_at` (15–25 min replies; 2–4h quotes/follows), `expires_at`.
 3. **Human window:** the bot pushes the card; operator approves/edits/holds/drops, or ignores.
 4. **Resolution:** if ignored and Tier 2 with auto-release enabled and flag clear → `AUTO_RELEASED` at the timer. If Tier 3 and ignored to `expires_at` → `EXPIRED`.
-5. **Execution** starts with a durable claim after mode, time, and cap checks. The scheduler calls XActions and records the confirmed result and `EXECUTED` status together. An uncertain outcome pauses dispatch for operator reconciliation.
+5. **Execution** starts with a durable claim after mode, time, and cap checks. Dry-run records `DRY_RUN`. With a live adapter, the scheduler records the confirmed result and `EXECUTED` status together. An uncertain outcome pauses dispatch for operator reconciliation.
 6. **Verification:** auditor later confirms public render + non-zero reach, or trips a breaker.
 
 ## 8. Circuit breakers
@@ -230,7 +268,7 @@ After investigating the breaker and resolving any uncertain execution, the opera
 | Process | Runtime | Restart | Responsibility |
 | --- | --- | --- | --- |
 | `twix-worker` | Python asyncio | always (backoff) | ingestion + intelligence; no write privilege |
-| `twix-operator` | Python asyncio + Node XActions | always (fail-closed) | control bot + scheduler + browser writes |
+| `twix-operator` | Python asyncio | always (fail-closed) | control bot + scheduler + configurable adapter |
 | `twix-auditor` | Python (timer) | every 15 minutes | visibility, outcomes, breakers, learning |
 
 Supervised by `systemd` user units (or `supervisord`). Fail-closed startup checks: verify `state.db` reachable, `system_state` row present, secrets loaded; refuse to start the writer if the ledger is unreadable. Restart never resets caps — the ledger is durable.
@@ -248,37 +286,33 @@ x-growth-engine/            # repo root (dir: TwiX)
 │   └── accounts.db          # twscrape's own burner pool DB
 ├── services/
 │   ├── worker/              # ingestion + intelligence
-│   ├── operator/            # control bot + scheduler + XActions bridge
+│   ├── operator/            # control bot + scheduler + adapter interface
 │   └── auditor/             # visibility + reach checks
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
-│   └── refresh_cookies.sh   # cookie → twscrape / XActions session helper
+│   └── refresh_cookies.sh   # discovery session notes
 └── deploy/systemd/          # unit files for the 2 services + 1 timer
 ```
 
 ## 10. Dependency management
 
-`twscrape` and `XActions` track a moving platform (rotating GraphQL query IDs, changing transaction signing, new checkpoints). This is a *continuous* cost, planned for rather than fought:
-- **Pin** exact versions in `requirements.txt` / `package.json`; commit lockfiles.
-- **Weekly update check** (a scripted `pip`/`npm` upgrade in a throwaway env + smoke test against a burner) pulls upstream fixes from these maintained repos.
-- **Patch locally** when upstream lags: XActions' self-healing query-ID discovery absorbs many X changes; the fence is a small local patch when it does not.
-- A failed smoke test keeps the pinned version and alerts — it never auto-upgrades a running writer.
+`twscrape` depends on changing X behavior. Test dependency upgrades in a
+throwaway environment and verify discovery before changing a running setup.
+Pin any harness or live adapter when selected and test its isolation and
+error handling before upgrades.
 
 **Algorithm scorer.** The [pinned xAI source](../vendor/x-algorithm/README.md) provides the value-model weights and arithmetic. TwiX supplies engagement estimates for the candidate and reads the weights from the vendored defaults. The production checkpoint and viewer history are unavailable. Update to a reviewed upstream revision and rerun the ranker fixtures before changing the pin.
-
-**Owning stealth (optional, deferred).** If upstream stealth proves weak, vendor `twscrape` and `XActions` as git submodules under `vendor/` behind thin adapters (`services/common/scrape.py`, `.../execute.py`) so our code never touches their internals and upstream updates don't ripple. Local stealth patches — per-session UA/TLS rotation, human timing curves (not flat jitter), typo-then-correct typing, viewport/profile variance, daily action-type mix — live as a re-appliable patch set. Do this only where a measured gap bites; it raises maintenance cost.
 
 ## 11. What was deliberately cut (and why)
 
 - **Six planes → two services + a timer.** The volume does not warrant five supervised daemons; fewer processes = fewer failure surfaces.
 - **Mandatory dual-LLM critic → optional.** At a low daily draft volume the operator can read them all; the critic is a convenience for timed-veto, not a correctness requirement. Default is human review.
-- **Auto-release on by default → off by default.** Timed veto is the highest-risk surface; it is unlocked only after calibration and is gated by the injection screen.
+- **Auto-release off.** Timed veto stays out of this rollout. Difficult replies always require manual approval.
 - **Second app datastore → one file.** `state.db` is enough; `accounts.db` is twscrape's own artifact, not a design choice.
 
 ## 12. Known residual risks
 
-- Platform ToS violation; the primary account can be actioned. Breakers reduce, not remove, this.
+- Unofficial discovery remains a platform and maintenance risk. Check the rules for the selected transport and actions before a live rollout.
 - Silent derank beyond what the reach audit samples.
-- Burner↔primary IP correlation if egress is shared.
 - Upstream tool breakage between weekly checks.
 - Reliance on X's open-source ranker, which X can change, stop publishing, or diverge from production ranking.

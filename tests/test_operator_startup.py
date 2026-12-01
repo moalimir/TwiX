@@ -65,8 +65,9 @@ def test_live_scheduler_waits_for_private_chat_and_polling():
             app.bot.get_chat.assert_awaited_once_with(7)
             app.running = True
 
-        async def start_polling(*, error_callback):
+        async def start_polling(*, allowed_updates, error_callback):
             app.start.assert_awaited_once()
+            assert allowed_updates == ["message", "callback_query"]
             assert error_callback == bot.log_polling_error
             if failure == "polling startup":
                 raise secret_error

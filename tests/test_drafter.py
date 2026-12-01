@@ -97,6 +97,18 @@ class DrafterTests(unittest.TestCase):
             self.assertEqual(drafter.draft({"text": "test", "top_replies": "{"}, {}), [])
         self.complete.assert_not_called()
 
+    def test_invalid_model_output_logs_without_echoing_content(self):
+        row = {"text": "A public post to reply to"}
+        self.complete.return_value = "invalid output with private contents"
+        with self.assertLogs(drafter.log, "WARNING") as logs:
+            self.assertEqual(drafter.draft(row, {}), [])
+        self.assertIn("did not return valid candidates", logs.output[0])
+        self.assertNotIn(self.complete.return_value, logs.output[0])
+
+        self.complete.return_value = "SKIP"
+        with self.assertNoLogs(drafter.log, "WARNING"):
+            self.assertEqual(drafter.draft(row, {}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,8 @@
 Local-first, Human-on-the-Loop X growth engine for one quality-focused account in a chosen domain.
 
 Full docs: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) ·
-[docs/PRD.md](docs/PRD.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+[docs/PRD.md](docs/PRD.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
+[Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 
 ## Layout
 
@@ -23,9 +24,10 @@ pip install -r requirements.txt
 python scripts/init_db.py
 ```
 
-Set the burner username and cookies in `TWIX_BURNER_USER` and
-`TWIX_BURNER_COOKIES` before `add_account.py`. Use a burner session, never the
-primary account's session. Configure your private List ID, narrow search terms,
+Run `add_account.py --prompt` in Terminal and enter the discovery account
+username, then the `auth_token` and `ct0` values at separate hidden prompts. The helper stores the
+discovery session in the gitignored `data/accounts.db`. Keep the primary
+account's session in a separate browser profile outside the repository. Configure your private List ID, narrow search terms,
 the primary account's public handle, and the early-traction threshold in
 `config/settings.yaml`. `discovery.min_velocity` defaults to 0.1 weighted
 engagements per minute. The optional `discovery.primary_handle` accepts a handle
@@ -36,7 +38,7 @@ and skips enrichment and drafting for the cycle. `init_db.py` self-checks the
 schema, upgrades older databases, and is safe to re-run.
 
 ```bash
-python scripts/add_account.py
+python scripts/add_account.py --prompt
 python -m services.worker.main --discovery-only --once
 ```
 
@@ -51,9 +53,12 @@ healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
 1. Add three to five real samples of your writing as blockquotes in
    [persona_examples.md](config/prompts/persona_examples.md). The worker skips
    generation until at least three distinct samples are available.
-2. Serve the configured chat model and `llm.embedding_model` (default
-   `nomic-embed-text`) in Ollama. The similarity gate always uses local Ollama
-   embeddings. The default `auto` setting uses loopback Ollama for all prompts.
+2. Start Ollama and run `ollama list`. Set `llm.model` to an installed
+   instruction-tuned chat model that can return the JSON the drafter and screen
+   require. For the defaults, run `ollama pull llama3.1` and
+   `ollama pull nomic-embed-text`. The similarity gate always uses the local
+   `llm.embedding_model`. The default `auto` setting uses loopback Ollama for
+   all prompts.
    Hosted discovery requires explicit `llm.provider: openrouter` and
    `llm.hosted_public_prompts: true`. Use that mode only with public source
    threads and reviewed voice samples free of personal information. Telegram
@@ -80,14 +85,53 @@ checkpoint and viewer-history inputs are unavailable.
 
 ## Phase 3 Telegram dry run
 
-Run the idempotent schema upgrade with `python scripts/init_db.py` before
-starting an existing installation. Configure the Telegram bot token and numeric
-ID of your private chat with the bot in your local environment, then start
-`python -m services.operator.main`. Live dispatch waits for the bot to validate
-that chat and start polling.
-Keep `execution.dry_run: true` and the database auto-release switch off.
+1. Open [@BotFather](https://t.me/BotFather) in Telegram and send `/newbot`.
+   Choose a display name and a username ending in `bot`. Copy the token it gives
+   you. Open your new bot in a private chat and tap **Start**.
+2. With the TwiX virtualenv active and the operator service stopped, run the
+   command below. Paste the token at the hidden prompt, then send the displayed
+   setup code to your bot in Telegram. The code identifies your private chat.
 
-- Queue a draft with `/post`, then use its card to edit, hold, approve, or drop it.
+   ```bash
+   python -c '
+   import asyncio
+   from getpass import getpass
+   from secrets import token_hex
+   from telegram import Bot
+   from telegram.error import TelegramError
+
+   async def main():
+       token = getpass("BotFather token: ").strip()
+       code = f"twix-{token_hex(4)}"
+       input(f"Send {code} to your bot in a private chat, then press Enter. ")
+       try:
+           async with Bot(token) as bot:
+               updates = await bot.get_updates(allowed_updates=["message"])
+       except TelegramError as exc:
+           raise SystemExit(f"Telegram lookup failed ({type(exc).__name__}).") from None
+       for update in updates:
+           message = update.message
+           if message and message.chat.type == "private" and message.text == code:
+               print(f"TELEGRAM_CHAT_ID={message.chat.id}")
+               return
+       raise SystemExit("Setup code not found. Check the bot username and run this again.")
+
+   asyncio.run(main())
+   '
+   ```
+
+3. In the repo root, copy `.env.example` to `.env` if needed. Fill in
+   `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as bare values on separate lines.
+   The token grants access to your bot. Keep it in your local, gitignored
+   `.env` file.
+4. Keep `execution.dry_run: true` and the database auto-release switch off. Run
+   `python scripts/init_db.py`, then `python -m services.operator.main`. Wait for
+   `Telegram bot started`, then send `/status` in your bot's private chat and
+   confirm it shows `Dispatch dry run`. Live dispatch waits for the bot to
+   validate that chat and start polling.
+
+- Send `/post TwiX dry-run smoke test`, then use its card to edit, hold, approve,
+  or drop it. The bot checks for new cards every 20 seconds.
   Edit holds the draft while you type and requires approval of the replacement.
   Use `/queue <id>` to reopen a card, or `/queue after <id>` to browse further.
 - Use `/status` to see the current caps, last audit, and evergreen stock.
@@ -142,11 +186,16 @@ a question mark. Plain originals stay eligible for scheduling and contribute to
 the reply/post mix, with no bandit arm of their own.
 
 Run `python -B tests/test_phase4.py` to verify a missing reply, a 429, and Telegram
-alert retry offline. The live acceptance check calls for 7–14 days of Tier 3-only
-execution at 4–6 actions per day with clean reply visibility. Keep dry-run on
-until that pilot is explicitly approved. During the pilot keep Tier 1 live
-dispatch and Tier 2 auto-release disabled. See [the PRD](docs/PRD.md) §8–9 for
-the acceptance criteria and rollout order.
+alert retry offline. Live dispatch is still unverified. Keep dry-run on until
+there is a verified, supported adapter and an explicitly approved Tier 3 pilot.
+Keep Tier 1 live dispatch and Tier 2 auto-release off for the pilot.
+
+## Planned assistance for difficult replies
+
+The [implementation plan](docs/IMPLEMENTATION_PLAN.md) adds an on-demand harness
+for substantive public replies and sensitive inbound messages. Public replies
+will use the existing review queue. Private messages will use a local preview
+for manual sending. This workflow is not implemented yet.
 
 ## Notes
 
@@ -154,8 +203,6 @@ the acceptance criteria and rollout order.
   `deploy/systemd` units are for a Linux home server (macOS uses launchd).
 - Auto-release is OFF by default (`system_state.auto_release_enabled = 0`). Keep it
   off until draft quality and reply visibility are validated.
-- Install **XActions** separately (Node tool) and point it at the primary account's
-  persistent browser profile. `twscrape` / `XActions` track a moving platform — see
-  [ARCHITECTURE §10](docs/ARCHITECTURE.md).
-- This operates outside X's Terms of Service; the account being grown can be
-  actioned. Breakers reduce, not remove, that risk.
+- The XActions adapter setting is an unverified scaffold. The live rollout
+  requires a supported X API path. Manual sending remains available in X.
+  [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
