@@ -316,3 +316,16 @@ def process_seed(con: sqlite3.Connection, seed: str, cfg: dict, *,
     """Apply the same gate to originals without assigning an X target."""
     return _process(con, {"text": seed, "source": "ideation"}, llm.local_seed_config(cfg), None,
                     draft_fn, embed_fn, screen_fn, critic_fn, learn.growth_policy(con, cfg))
+
+
+def process_curated(con: sqlite3.Connection, posts: list[dict], cfg: dict, now: datetime | None = None, *,
+                    draft_fn=drafter.draft, embed_fn=embed, screen_fn=critic.screen,
+                    critic_fn=critic.score, policy: learn.GrowthPolicy | None = None) -> int:
+    """Lane B: draft one quote-take per watched-account post. Tier 3, no auto-release."""
+    policy = policy or learn.growth_policy(con, cfg)
+    enqueued = 0
+    for post in posts:
+        row = {**post, "source": "curated"}
+        qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy)
+        enqueued += qid is not None
+    return enqueued

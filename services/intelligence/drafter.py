@@ -76,8 +76,9 @@ def build_prompt(row: dict) -> str | None:
         log.warning("draft skipped: could not read voice samples or conversation (%s)",
                     type(exc).__name__)
         return None
-    ideation = row.get("source") == "ideation"
-    task = ("Expand the operator seed into post or thread candidates." if ideation else
+    kind = row.get("source")
+    task = ("Expand the operator seed into post or thread candidates." if kind == "ideation" else
+            "Draft quote candidates that add the operator's take to the post." if kind == "curated" else
             "Draft reply or quote candidates for the parent post.")
     return "\n\n".join((task, fenced_data("Source", source),
                         fenced_data("Voice samples (style only)", samples)))
@@ -93,7 +94,9 @@ def parse_candidates(text: str | None, max_candidates: int = 3, *,
         return []
     if not isinstance(items, list) or len(items) < 2:
         return []
-    allowed = ("post", "thread") if source == "ideation" else ("reply", "quote")
+    allowed = (("post", "thread") if source == "ideation"
+               else ("quote",) if source == "curated"
+               else ("reply", "quote"))
     candidates = []
     for item in items[:3]:
         if not isinstance(item, dict) or item.keys() != {"action_type", "parts"}:

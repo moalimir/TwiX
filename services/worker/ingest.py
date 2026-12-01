@@ -153,6 +153,28 @@ async def run_search(api, cfg):
     return posts
 
 
+async def fetch_watched(api, cfg):
+    """Lane B: recent original posts from configured watched handles (read-only search)."""
+    limit = cfg["discovery"].get("watched_limit", 10)
+    posts = []
+    for handle in cfg["discovery"].get("watched_accounts", []):
+        query = f"from:{handle.lstrip('@')} lang:en -filter:replies"
+        posts.extend([t async for t in api.search(query, limit=limit)])
+    return posts
+
+
+def curated_posts(tweets, now: datetime, cfg: dict) -> list[dict]:
+    """Normalize fresh, original watched-account tweets into quote-source rows (pure)."""
+    max_age = cfg["discovery"].get("watched_max_age_minutes", 180)
+    seen, rows = set(), []
+    for t in tweets:
+        if t.id_str in seen or not _fresh_original(t, now, max_age):
+            continue
+        seen.add(t.id_str)
+        rows.append(normalize_post(t, now))
+    return rows
+
+
 async def _refresh_primary_sample(api, con, handle, clock) -> int | None:
     try:
         primary = await api.user_by_login(handle.lstrip("@"))

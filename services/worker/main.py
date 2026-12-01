@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import logging
 import random
+from datetime import datetime, timezone
 
 from services.auditor import learn
 from services.common.config import settings
@@ -34,10 +35,15 @@ async def run(once: bool = False, discovery_only: bool = False) -> None:
                     **cfg, "discovery": {**cfg["discovery"], "max_post_age_minutes": policy.max_age_minutes}
                 }
                 n_posts, n_cand, band = await ingest.run_cycle(api, con, cycle_cfg, enqueue_warmups=not discovery_only)
-                n_drafts = 0
+                n_drafts = n_quotes = 0
                 if not discovery_only and band is not None:
                     n_drafts = gate.process_new(con, cfg, follower_band=band, policy=policy)
-                log.info("cycle done — posts=%d candidates=%d drafts=%d", n_posts, n_cand, n_drafts)
+                if not discovery_only:
+                    watched = ingest.curated_posts(await ingest.fetch_watched(api, cfg),
+                                                   datetime.now(timezone.utc), cfg)
+                    n_quotes = gate.process_curated(con, watched, cfg)
+                log.info("cycle done — posts=%d candidates=%d drafts=%d quotes=%d",
+                         n_posts, n_cand, n_drafts, n_quotes)
         except Exception as e:  # ingestion must never crash the loop
             reason = failure_reason(e)
             if reason:

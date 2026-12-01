@@ -86,6 +86,32 @@ def test_freshness_filter() -> None:
     assert ingest._fresh_original(old, now, 45) is False                            # stale
 
 
+def test_fetch_watched_queries_each_handle() -> None:
+    cfg = {"discovery": {"watched_accounts": ["@karpathy", "simonw"], "watched_limit": 5}}
+    seen = []
+
+    class FakeAPI:
+        async def search(self, query, limit):
+            seen.append((query, limit))
+            yield _tweet(id_str="40")
+
+    got = asyncio.run(ingest.fetch_watched(FakeAPI(), cfg))
+    assert len(got) == 2
+    assert seen == [("from:karpathy lang:en -filter:replies", 5),
+                    ("from:simonw lang:en -filter:replies", 5)]
+
+
+def test_curated_posts_filters_and_normalizes() -> None:
+    cfg = {"discovery": {"watched_max_age_minutes": 180}}
+    fresh = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
+    dup = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
+    reply = _tweet(id_str="31", inReplyToTweetId=9)
+    old = _tweet(id_str="32", date=NOW - timedelta(minutes=200))
+    rows = ingest.curated_posts([fresh, dup, reply, old], NOW, cfg)
+    assert [r["tweet_id"] for r in rows] == ["30"]
+    assert rows[0]["text"] == "hello world"
+
+
 def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path) -> None:
     con = _con(tmp_path)
     cfg = {
@@ -209,4 +235,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         test_read_cycle_filters_before_enrichment_and_resizes_targets(Path(d))
     test_freshness_filter()
+    test_fetch_watched_queries_each_handle()
+    test_curated_posts_filters_and_normalizes()
     print("all ingest tests passed")

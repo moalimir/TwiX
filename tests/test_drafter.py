@@ -89,6 +89,14 @@ class DrafterTests(unittest.TestCase):
         for output in ("SKIP", "SKIP and some text", "1. prose", "```json\n[]\n```", None):
             self.assertEqual(drafter.parse_candidates(output), [])
 
+    def test_curated_source_allows_only_quotes(self):
+        quotes = json.dumps([{"action_type": "quote", "parts": ["a grounded take on the news here"]},
+                             {"action_type": "quote", "parts": ["another distinct angle worth adding"]}])
+        self.assertEqual(len(drafter.parse_candidates(quotes, source="curated")), 2)
+        mixed = json.dumps([{"action_type": "reply", "parts": ["x"]},
+                            {"action_type": "quote", "parts": ["y"]}])
+        self.assertEqual(drafter.parse_candidates(mixed, source="curated"), [])
+
     def test_candidate_cap_and_unreadable_snapshots(self):
         four = [{"action_type": "reply", "parts": [str(i)]} for i in range(4)]
         self.assertEqual(len(drafter.parse_candidates(json.dumps(four), 20)), 3)

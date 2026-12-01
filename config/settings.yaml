@@ -20,6 +20,9 @@ discovery:
   max_post_age_minutes: 45     # discard posts older than this
   min_velocity: 0.1            # weighted engagements per minute before fetching replies
   context_reply_count: 5       # top-N existing replies to capture
+  watched_accounts: []         # lane B: handles to source quote-takes from (e.g. ["simonw", "karpathy"])
+  watched_limit: 10            # tweets fetched per watched account
+  watched_max_age_minutes: 180 # lane B posts can be a few hours old (news)
 
 candidates:
   follower_band: [300, 15000]          # absolute floor/ceiling (safety)
