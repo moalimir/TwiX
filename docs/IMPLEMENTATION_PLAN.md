@@ -154,20 +154,22 @@ and does not block drafting, which reaches `DRY_RUN` with no live path.
 **Exit:** a grounded original post is reviewed and reaches `DRY_RUN`; the live
 `post` canary is confirmed against X and the ledger.
 
-### 3. Curated quote-takes (lane B)
+### 3. Curated quote-takes (lane B) — landed
 
-Add a **watched-X-accounts source adapter** (twscrape, operator-set handle list)
-producing normalized candidates. Treat all scraped content as untrusted: keep
-the injection screen before any gateway call. Add an **intent router**: one
-gateway call returns strict JSON `{intent: quote|skip, text, evidence}`; the
-router proposes, the gate disposes. Reuse the `quote` write path, length checks,
-and quote windows. Batch candidates into one review digest to protect operator
-time. **Exit:** watched accounts yield quote-take drafts that pass the gate,
-review in Telegram, and finish in `DRY_RUN`. Skip paths create no action.
+`ingest.fetch_watched` pulls recent original posts from
+`discovery.watched_accounts`; `ingest.curated_posts` normalizes fresh originals;
+`gate.process_curated` drafts one quote-take per post — quote-only (the drafter
+restricts candidates and applies the Sharp Peer voice, so no separate
+intent-router module is needed), Tier 3, no auto-release, `source='curated'`,
+reusing the existing lint, injection screen, dedup, and atomic duplicate guard.
+The worker runs the lane each cycle after discovery. **Exit (met offline):**
+watched posts yield quote-take drafts that pass the gate and reach `DRY_RUN`;
+skip paths create no action. Pending: real persona samples, a batched Telegram
+review digest, and the live `quote` canary.
 
 ### 4. Hard replies (lane C)
 
-The on-demand difficult-reply workflow, in Monday voice. Start local: a CLI
+The on-demand difficult-reply workflow, in Sharp Peer voice. Start local: a CLI
 (`scripts/draft_response.py`) takes an operator goal and selected context, makes
 one gateway call, and validates strict JSON `{decision: draft|clarify|skip,
 rationale, evidence}`. Keep private text out of command arguments and shell
