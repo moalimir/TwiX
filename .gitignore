@@ -4,6 +4,7 @@ config/prompts/persona_learned.md
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/media/
 accounts.db
 # python
 __pycache__/

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS action_queue (
     source            TEXT NOT NULL DEFAULT 'discovered',
     source_url        TEXT,                    -- citation on a sourced original
     source_excerpt    TEXT,                    -- public evidence for draft and edit grounding
+    media_paths       TEXT,                    -- JSON array of local media paths
     scheduled_for     TEXT,                    -- manual/evergreen posts: earliest run time
     strategy          TEXT,                    -- growth play this action belongs to (bandit arm)
     algo_score        REAL,                    -- TwiX estimate weighted using pinned xAI defaults
@@ -160,7 +161,7 @@ PRAGMAS = (
     "PRAGMA foreign_keys=ON;",
 )
 ADDITIONAL_COLUMNS = {
-    "action_queue": {"source_url": "TEXT", "source_excerpt": "TEXT"},
+    "action_queue": {"source_url": "TEXT", "source_excerpt": "TEXT", "media_paths": "TEXT"},
     "discovered_posts": {"author_follower_count": "INTEGER"},
     "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT"},
     "execution_ledger": {"target_user_id": "TEXT"},

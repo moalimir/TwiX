@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from math import ceil
 
 from services.common.db import connect
+from services.operator.executor import media_upload_ready
+from services.operator.media import post_paths
 from services.operator.queue_ops import draft_revision, parse_queue_time
 from services.operator.timing import effective_mode, local_time, veto_deadline, waking_hour
 
@@ -32,13 +34,26 @@ def _timed(row, enabled, mode, cfg):
                  and row["critic_score"] >= cfg.get("gate", {}).get("critic_tier2_threshold_away", 9.0)))
 
 
+def action_label(row):
+    return f"{row['action_type']} with media" if row.get("media_paths") is not None else row["action_type"]
+
+
 def card_text(row, cfg, now, runtime, delivered=None):
-    title = f"#{row['id']} {row['action_type']} · Tier {row['autonomy_tier']} · {row['status']}"
+    title = f"#{row['id']} {action_label(row)} · Tier {row['autonomy_tier']} · {row['status']}"
     if row["action_type"] == "thread":
         title += " · review only"
     if row["injection_flag"]:
         title += " · INJECTION"
     details = []
+    if row.get("media_paths") is not None:
+        try:
+            paths = post_paths(row["media_paths"], row["action_type"], row["content"])
+        except ValueError:
+            details.append("Media post is invalid or its attachment is unavailable")
+        else:
+            details.append(f"Attachments: {len(paths)}")
+        if not media_upload_ready(cfg):
+            details.append("Live media upload unverified")
     if row["target_tweet_id"]:
         details.append(f"https://x.com/i/status/{row['target_tweet_id']}")
     if row["target_user_id"] and row["action_type"] in ("follow", "unfollow"):
@@ -80,7 +95,8 @@ def controls(row):
     buttons = []
     if (row["action_type"] != "thread" and row["status"] != "AUTO_RELEASED"
             and len(row["content"] or "") <= CARD_CONTENT_LIMIT):
-        buttons.append(InlineKeyboardButton("Approve", callback_data=f"approve:{qid}:{draft_revision(row['content'])}"))
+        revision = draft_revision(row["content"], row.get("media_paths"))
+        buttons.append(InlineKeyboardButton("Approve", callback_data=f"approve:{qid}:{revision}"))
     if row["content"] is not None:
         buttons.append(InlineKeyboardButton("Edit", callback_data=f"edit:{qid}"))
     options = [InlineKeyboardButton("Drop", callback_data=f"drop:{qid}")]
@@ -183,7 +199,7 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
                 log.warning("Review delivery for #%s failed (%s)", row["id"], type(exc).__name__)
         if digest:
             lines = [f"Morning digest · {len(digest)} drafts"]
-            lines.extend(f"#{row['id']} {row['action_type']} · {(row['content'] or '')[:64]}" for row in digest[:15])
+            lines.extend(f"#{row['id']} {action_label(row)} · {(row['content'] or '')[:64]}" for row in digest[:15])
             lines.append("Use /queue to browse drafts or /queue <id> to open one.")
             await app.bot.send_message(chat_id=chat_id, text="\n".join(lines))
             with con:

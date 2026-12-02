@@ -48,12 +48,9 @@ Grounded in the current code:
   and drafting, not new write plumbing.**
 - `retweet` exists at no layer. Pure retweet carries no voice. **Dropped in
   favor of `quote`** (lane B), which adds the operator's take.
-- Media has no layer today: no media column in `action_queue`, no media
-  placeholder in the XActions command template, executor passes text `content`
-  only. **Phase 6 adds the queue, review, and dry-run layers** (bot photo
-  ingest, a nullable media column, an executor placeholder), reusing `post`
-  rather than a new action type. **Live media posting stays gated** on an
-  external XActions CLI that can perform X media upload, which is unverified.
+- Phase 6 supports Telegram photos and image documents through the `post` queue,
+  review, and dry-run path. Live media posting stays gated on a verified XActions
+  adapter that can perform X media upload.
 - XActions is an operator-configured subprocess CLI returning one JSON
   confirmation; its command is currently unset, so the live write path is
   unverified. This is a known gap, not new code.
@@ -62,8 +59,7 @@ Grounded in the current code:
 
 X embeds image and video only. PDF becomes rendered page-images or a link; HTML
 becomes a screenshot or a link. The operator forwards an image with a caption to
-the bot (or posts by hand); TwiX queues, reviews, and dry-runs it, and may draft
-the caption or render a markdown card to PNG. Live posting waits on a
+the bot (or posts by hand). TwiX queues, reviews, and dry-runs it. Live posting waits on a
 media-capable adapter.
 
 ## Voice profiles
@@ -199,9 +195,8 @@ acceptable latency and cost.
 
 ### 6. Media posts via Telegram forward (lane A)
 
-Let the operator forward an image with a caption to the bot and have TwiX queue,
-review, and dry-run it as a `post` with media — reusing the `post` write type,
-not a new action type, so caps, scheduler, and gate stay untouched. Four pieces:
+The operator can forward an image with a caption to the bot. TwiX queues,
+reviews, and dry-runs it as a `post` with media, using the existing post caps and pacing.
 
 - **Bot ingest:** a `MessageHandler(filters.PHOTO | filters.Document.IMAGE)` in
   `bot.py` downloads the Telegram file to a local path, takes `message.caption`,
@@ -210,8 +205,8 @@ not a new action type, so caps, scheduler, and gate stay untouched. Four pieces:
   local file paths, not blobs); idempotent add in `init_db.py`.
 - **Executor:** a `{media}` placeholder in the XActions command template so the
   CLI receives the paths; the confirmation path is unchanged (still a `tweet_id`).
-- **Gate:** a lint branch for media posts (caption length, require at least one
-  file).
+- **Gate:** media posts require at least one attachment and a caption of 1–280
+  characters with no links.
 
 These pieces are adapter-independent: the whole forward → queue → review →
 `DRY_RUN` path builds and tests offline now, with a focused test. **Live posting

@@ -13,10 +13,12 @@ import logging
 import os
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from services.common.db import audit_healthy, connect
 from services.intelligence import gate, grounding
-from services.operator import queue_ops, review, scheduler, stats
+from services.operator import media, queue_ops, review, scheduler, stats
 from services.operator.executor import confirmed_tweet_id, live_enabled
 from services.operator.review import push_new_cards, review_chat_id
 
@@ -188,6 +190,59 @@ async def cmd_post(update, context):
     await _reply(update, f"queued original #{qid} (PENDING_REVIEW)")
 
 
+async def ingest_media(update, context):
+    if not _operator(update):
+        return
+    message = update.effective_message
+    if message.photo:
+        attachment, suffix = message.photo[-1], ".jpg"
+    else:
+        attachment = message.document
+        mime = (attachment.mime_type or "") if attachment else ""
+        if not mime.startswith("image/"):
+            return
+        suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+                  "image/webp": ".webp"}.get(mime, ".img")
+    message_id = _queue_id(str(message.message_id))
+    if message_id is None:
+        return
+    path = media.MEDIA_DIR / f"{update.effective_chat.id}-{message_id}{suffix}"
+    paths = [str(path)]
+    caption = message.caption or ""
+    has_link = any(entity.type in ("url", "text_link") for entity in message.caption_entities)
+    if gate.lint_media_post(caption, paths, has_link=has_link):
+        return await _reply(update, "Use a caption with 1–280 characters and no links.")
+
+    from telegram.error import TelegramError
+
+    try:
+        if not media.local_directory():
+            raise OSError("unsafe media directory")
+        media.MEDIA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not media.file_ready(path):
+            with NamedTemporaryFile(dir=media.MEDIA_DIR, prefix=".download-") as staged:
+                remote = await context.bot.get_file(attachment.file_id)
+                await remote.download_to_drive(custom_path=Path(staged.name))
+                if not media.file_ready(Path(staged.name)):
+                    raise OSError("incomplete media download")
+                try:
+                    os.link(staged.name, path)
+                except FileExistsError:
+                    # A concurrent delivery may have already saved this image.
+                    if not media.file_ready(path):
+                        raise
+    except (OSError, RuntimeError, TelegramError) as exc:
+        log.warning("Telegram media download failed (%s)", type(exc).__name__)
+        return await _reply(update, "Image download failed. Send the image again to retry.")
+
+    try:
+        with closing(connect()) as con:
+            qid = queue_ops.enqueue_manual(con, caption, media_paths=paths)
+    except ValueError:
+        return await _reply(update, "Image unavailable. Send the image again to retry.")
+    await _reply(update, f"Media post #{qid} · open with /queue {qid}.")
+
+
 async def cmd_schedule(update, context):
     if not _operator(update):
         return
@@ -329,7 +384,7 @@ async def cmd_queue(update, context):
         rows = queue_ops.list_pending(con, limit=21, after=after)
     if not rows:
         return await _reply(update, "Queue empty.")
-    lines = [f"#{r['id']} {r['action_type']} · {(r['content'] or '')[:60]}" for r in rows[:20]]
+    lines = [f"#{r['id']} {review.action_label(r)} · {(r['content'] or '')[:60]}" for r in rows[:20]]
     lines.append("Open a draft with /queue <id>.")
     if len(rows) > 20:
         lines.append(f"See more with /queue after {rows[19]['id']}.")
@@ -447,6 +502,8 @@ def build_app(cfg: dict):
                      ("follow", cmd_relationship), ("unfollow", cmd_relationship)]:
         app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help")))
     app.add_handler(CallbackQueryHandler(on_button))
+    # Keep pause and kill-switch commands responsive while Telegram downloads an image.
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ingest_media, block=False))
     app.add_handler(MessageHandler(filters.TEXT & filters.REPLY & ~filters.COMMAND, edit_reply))
     app.add_error_handler(_log_handler_error)
     return app

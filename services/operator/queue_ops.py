@@ -3,12 +3,14 @@ content, mode switches. Deterministic db ops — testable without Telegram.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from hashlib import blake2s
 
 from services.auditor.learn import strategy_for
 from services.intelligence.grounding import cited_post
+from services.operator.media import post_paths
 
 OPEN = ("PENDING_REVIEW", "HELD")
 
@@ -37,24 +39,28 @@ def touch_human(con: sqlite3.Connection) -> None:
     con.commit()
 
 
-def draft_revision(content: str | None) -> str:
-    return blake2s((content or "").encode(), digest_size=8).hexdigest()
+def draft_revision(content: str | None, media_paths: str | None = None) -> str:
+    revision = blake2s((content or "").encode(), digest_size=8)
+    if media_paths is not None:
+        revision.update(json.dumps([content, str(media_paths)]).encode())
+    return revision.hexdigest()
 
 
 def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None, *, revision: str | None = None) -> bool:
     with con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(
-            """SELECT expires_at, scheduled_for, content FROM action_queue
+            """SELECT expires_at, scheduled_for, content, media_paths, action_type FROM action_queue
                WHERE id=? AND status IN ('PENDING_REVIEW','HELD') AND action_type!='thread'""",
             (qid,),
         ).fetchone()
         if row is None:
             return False
-        expiry, schedule, content = row
-        if revision is not None and draft_revision(content) != revision:
-            return False
+        expiry, schedule, content, media_paths, action_type = row
         try:
+            post_paths(media_paths, action_type, content)
+            if revision is not None and draft_revision(content, media_paths) != revision:
+                return False
             if expiry is not None and parse_queue_time(expiry) <= (now or datetime.now(timezone.utc)):
                 return False
             if schedule is not None:
@@ -84,11 +90,19 @@ def hold(con: sqlite3.Connection, qid: int) -> bool:
 def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
     if not text.strip():
         return False
-    source = con.execute("SELECT source_url, source_excerpt FROM action_queue WHERE id=?", (qid,)).fetchone()
-    if source is not None and source[0] is not None:
-        text = cited_post(text, *source)
+    row = con.execute("SELECT source_url, source_excerpt, media_paths, action_type FROM action_queue WHERE id=?",
+                      (qid,)).fetchone()
+    if row is None:
+        return False
+    source_url, excerpt, media_paths, action_type = row
+    if source_url is not None:
+        text = cited_post(text, source_url, excerpt)
         if text is None:
             return False
+    try:
+        post_paths(media_paths, action_type, text)
+    except ValueError:
+        return False
     cur = con.execute(
         """UPDATE action_queue SET content=?, autonomy_tier=3, auto_release_at=NULL, critic_score=NULL, algo_score=NULL,
            status=CASE WHEN status='AUTO_RELEASED' THEN 'PENDING_REVIEW' ELSE status END
@@ -100,18 +114,28 @@ def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
 
 
 def enqueue_manual(con: sqlite3.Connection, text: str, action_type: str = "post",
-                   scheduled_for: str | None = None, strategy: str | None = None) -> int:
+                   scheduled_for: str | None = None, strategy: str | None = None, *,
+                   media_paths: list[str] | None = None) -> int:
     """Queue an operator-submitted original (Tier 3, source=manual). Returns row id."""
     if scheduled_for is not None:
         scheduled_for = parse_queue_time(scheduled_for, require_offset=True).isoformat()
-    cur = con.execute(
-        """INSERT INTO action_queue
-             (action_type, content, autonomy_tier, status, source, scheduled_for, strategy)
-           VALUES (?, ?, 3, 'PENDING_REVIEW', 'manual', ?, ?)""",
-        (action_type, text, scheduled_for, strategy or strategy_for(action_type, text)),
-    )
-    con.commit()
-    return cur.lastrowid
+    stored = json.dumps(media_paths) if media_paths is not None else None
+    post_paths(stored, action_type, text)
+    with con:
+        if stored is not None:
+            con.execute("BEGIN IMMEDIATE")
+            existing = con.execute(
+                "SELECT id FROM action_queue WHERE action_type='post' AND source='manual' AND media_paths=?",
+                (stored,),
+            ).fetchone()
+            if existing:
+                return existing[0]
+        return con.execute(
+            """INSERT INTO action_queue
+                 (action_type, content, autonomy_tier, status, source, scheduled_for, strategy, media_paths)
+               VALUES (?, ?, 3, 'PENDING_REVIEW', 'manual', ?, ?, ?)""",
+            (action_type, text, scheduled_for, strategy or strategy_for(action_type, text), stored),
+        ).lastrowid
 
 
 def list_pending(con: sqlite3.Connection, limit: int = 20, *, after: int = 0) -> list[dict]:

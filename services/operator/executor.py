@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 from services.common.db import audit_healthy
 from services.common.transport import failure_reason
+from services.operator.media import post_paths
 
 log = logging.getLogger("twix.operator.executor")
 WRITE_TYPES = ("reply", "quote", "post")
@@ -26,6 +27,14 @@ WRITE_TYPES = ("reply", "quote", "post")
 
 def live_enabled(cfg: dict) -> bool:
     return cfg["execution"].get("dry_run") is False
+
+
+def media_upload_ready(cfg: dict) -> bool:
+    xa = cfg["execution"].get("xactions")
+    if not isinstance(xa, dict) or xa.get("media_upload_verified") is not True:
+        return False
+    command = xa.get("command")
+    return isinstance(command, list) and command.count("{media}") == 1 and command[0] != "{media}"
 
 
 def claim_can_launch(con, qid: int) -> bool:
@@ -46,10 +55,16 @@ def confirmed_tweet_id(value, target_id=None) -> str | None:
 
 
 def dry_run_execute(row: dict, cfg: dict, con) -> dict:
+    try:
+        paths = post_paths(row.get("media_paths"), row["action_type"], row.get("content"))
+    except ValueError:
+        return {"error": "invalid_media_post"}
+    sample = {"action": row["action_type"], "user_id": row.get("target_user_id"), "content": row.get("content")}
+    if paths:
+        sample["media_paths"] = paths
     con.execute(
         "INSERT INTO audit_log (kind, tweet_id, result) VALUES ('dry_run', ?, ?)",
-        (row.get("target_tweet_id"),
-         json.dumps({"action": row["action_type"], "user_id": row.get("target_user_id"), "content": row.get("content")})),
+        (row.get("target_tweet_id"), json.dumps(sample)),
     )
     log.info("DRY-RUN %s -> %r", row["action_type"], (row.get("content") or "")[:80])
     return {"dry_run": True}
@@ -57,6 +72,12 @@ def dry_run_execute(row: dict, cfg: dict, con) -> dict:
 
 def xactions_execute(row: dict, cfg: dict, con) -> dict:
     """Invoke an operator-configured CLI that prints one JSON confirmation object."""
+    try:
+        paths = post_paths(row.get("media_paths"), row["action_type"], row.get("content"))
+    except ValueError:
+        return {"error": "invalid_media_post"}
+    if paths and not media_upload_ready(cfg):
+        return {"blocked": "media_upload_unverified"}
     xa = cfg["execution"]["xactions"]
     template = xa.get("command")
     if not template:
@@ -66,11 +87,18 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
     user_id, tweet_id = row.get("target_user_id"), row.get("target_tweet_id")
     if row["action_type"] in ("follow", "unfollow") and (not user_id or confirmed_tweet_id(user_id) != user_id):
         return {"error": "xactions_invalid_target"}
+    if template[0] == "{media}":
+        return {"error": "xactions_invalid_command"}
+    cmd = []
     try:
-        cmd = [str(p).format(action=row["action_type"],
-                             content=row.get("content") or "",
-                             target=(user_id if row["action_type"] in ("follow", "unfollow") else tweet_id) or "",
-                             target_user_id=user_id or "", target_tweet_id=tweet_id or "") for p in template]
+        for arg in template:
+            if arg == "{media}":
+                cmd.extend(paths)
+            else:
+                cmd.append(str(arg).format(action=row["action_type"], content=row.get("content") or "",
+                                           target=(user_id if row["action_type"] in ("follow", "unfollow")
+                                                   else tweet_id) or "",
+                                           target_user_id=user_id or "", target_tweet_id=tweet_id or ""))
     except (ValueError, KeyError, IndexError, AttributeError):
         return {"error": "xactions_invalid_command"}
     try:

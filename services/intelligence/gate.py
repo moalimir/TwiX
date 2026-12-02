@@ -79,6 +79,19 @@ def lint(text: str, action_type: str, cfg: dict) -> list[str]:
     return flags
 
 
+def lint_media_post(caption: str | None, paths: list[str], *, has_link: bool = False) -> list[str]:
+    flags = []
+    if not paths:
+        flags.append("media_required")
+    if not isinstance(caption, str) or not caption.strip() or len(caption) > 280:
+        flags.append("length")
+    elif "\0" in caption:
+        flags.append("invalid_caption")
+    if has_link or (isinstance(caption, str) and _URL.search(caption)):
+        flags.append("link_in_original")
+    return flags
+
+
 def injection_flags(text: str, source: list[str]) -> bool:
     src = " ".join(source).lower()
     draft = text.lower()

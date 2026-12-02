@@ -1,15 +1,18 @@
 """Offline confirmation checks for the live CLI adapter."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from services.operator import media
 from services.operator.executor import dry_run_execute, make_executor, xactions_execute
 
 CFG = {"execution": {"xactions": {"command": ["adapter", "{action}", "{content}", "{target}"]}}}
@@ -29,7 +32,7 @@ def _connection():
     return con
 
 
-def _execute(row, *, stdout="", stderr="", returncode=0):
+def _execute(row, *, stdout="", stderr="", returncode=0, cfg=CFG, argv=None):
     process = MagicMock(returncode=returncode)
     with closing(_connection()) as con:
         def start(*_args, **_kwargs):
@@ -42,10 +45,10 @@ def _execute(row, *, stdout="", stderr="", returncode=0):
 
         process.communicate.side_effect = communicate
         with patch("services.operator.executor.subprocess.Popen", side_effect=start) as popen:
-            result = xactions_execute({"id": 1, **row}, CFG, con)
+            result = xactions_execute({"id": 1, **row}, cfg, con)
     target_key = "target_user_id" if row["action_type"] in ("follow", "unfollow") else "target_tweet_id"
     popen.assert_called_once_with(
-        ["adapter", row["action_type"], row.get("content") or "", row.get(target_key) or ""],
+        argv or ["adapter", row["action_type"], row.get("content") or "", row.get(target_key) or ""],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     return result
@@ -119,6 +122,46 @@ def test_subprocess_adapter_contract():
             popen.assert_not_called()
 
 
+def test_media_adapter(tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    paths = [root / "b, $1.png", root / "a.jpg"]
+    for path in paths:
+        path.write_bytes(b"attachment")
+    paths = list(map(str, paths))
+    row = {"action_type": "post", "content": "Caption", "media_paths": json.dumps(paths)}
+    xa = {"command": ["adapter", "{action}", "{media}", "{content}"], "media_upload_verified": True}
+    cfg = {"execution": {"xactions": xa}}
+    argv = ["adapter", "post", *paths, "Caption"]
+    with patch.object(media, "MEDIA_DIR", root):
+        assert _execute(row, cfg=cfg, argv=argv, stdout='{"tweet_id":"456"}') == {"tweet_id": "456"}
+        assert _execute(row, cfg=cfg, argv=argv, stdout='{"ok":true}') == {
+            "error": "xactions_unconfirmed", "uncertain": True,
+        }
+        assert _execute(REPLY, cfg=cfg, argv=["adapter", "reply", REPLY["content"]],
+                        stdout='{"tweet_id":456}') == {"tweet_id": "456"}
+        with patch("services.operator.executor.subprocess.Popen") as popen:
+            for overrides in ({"media_upload_verified": None}, {"media_upload_verified": "true"},
+                              {"media_upload_verified": 1}, {"command": ["adapter", "--media={media}"]},
+                              {"command": ["{media}", "{content}"]}, {"command": ["adapter", "{media}", "{media}"]}):
+                assert xactions_execute(row, {"execution": {"xactions": {**xa, **overrides}}}, None) == {
+                    "blocked": "media_upload_unverified",
+                }
+            outside = tmp_path / "outside.png"
+            outside.write_bytes(b"outside")
+            symlink = root / "linked.png"
+            symlink.symlink_to(outside)
+            for bad in ("", "not json", "null", "{}", "[]", '[null]', '[1]', '["relative.png"]',
+                        json.dumps([str(outside)]), json.dumps([str(symlink)]),
+                        json.dumps([str(root / "missing.png")])):
+                corrupt = {**row, "media_paths": bad}
+                assert xactions_execute(corrupt, cfg, None) == {"error": "invalid_media_post"}
+                assert dry_run_execute(corrupt, cfg, None) == {"error": "invalid_media_post"}
+            assert xactions_execute({**row, "action_type": "reply"}, cfg, None) == {"error": "invalid_media_post"}
+            assert xactions_execute({**row, "content": "Caption\0"}, cfg, None) == {"error": "invalid_media_post"}
+            popen.assert_not_called()
+
+
 if __name__ == "__main__":
     test_content_confirmation()
     test_non_content_confirmation()
@@ -127,4 +170,6 @@ if __name__ == "__main__":
     test_launch_rechecks_pause_and_audit_health()
     test_live_exec_requires_boolean_false()
     test_subprocess_adapter_contract()
+    with tempfile.TemporaryDirectory() as directory:
+        test_media_adapter(Path(directory))
     print("all executor tests passed")

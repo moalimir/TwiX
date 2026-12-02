@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
 from services.common.db import audit_healthy
-from services.operator.executor import WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled
+from services.operator.executor import (
+    WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled, media_upload_ready,
+)
 from services.operator.queue_ops import parse_queue_time, propose_due_unfollow, relationship_ready
 from services.operator.timing import audience_hour, effective_mode, evergreen, local_time, veto_deadline, waking_hour
 
@@ -98,7 +100,7 @@ def promote_tier2(con: sqlite3.Connection, now: datetime, away_threshold: float 
         """SELECT q.id, q.auto_release_at, q.expires_at, q.created_at, c.delivered_at
            FROM action_queue q LEFT JOIN review_cards c
            ON c.action_id=q.id AND c.chat_id=? AND c.message_id IS NOT NULL
-           WHERE q.status='PENDING_REVIEW' AND q.autonomy_tier=2 AND q.injection_flag=0
+           WHERE q.status='PENDING_REVIEW' AND q.autonomy_tier=2 AND q.injection_flag=0 AND q.media_paths IS NULL
              AND q.auto_release_at IS NOT NULL AND (?!='AWAY' OR q.critic_score>=?)""",
         (review_chat_id, mode, away_threshold),
     ):
@@ -279,6 +281,10 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         def eligible(row):
             action = row["action_type"]
             if action not in ACTION_BUDGET:
+                return False
+            if row["media_paths"] is not None and (
+                row["status"] != "APPROVED" or row["autonomy_tier"] != 3 or (live and not media_upload_ready(cfg))
+            ):
                 return False
             if action in ("follow", "unfollow") and not relationship_ready(con, action, row["target_user_id"]):
                 return False

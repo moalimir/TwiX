@@ -114,6 +114,7 @@ delivery order and checks.
 ### 3.3 Operator — control bot (Telegram)
 - Sends draft cards with content, target links, scores, and a Tier 2 countdown. SQLite stores the Telegram receipt after delivery so failed sends are retried and restarts retain confirmed deliveries. A send interrupted before receipt persistence can produce a duplicate card for the same action. Inline edits hold the item and clear timed release. Approval buttons are tied to the content revision shown on the card.
 - Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta).
+- An image sent or forwarded in the authorized private Telegram chat creates a Tier 3 manual post. The caption must have 1–280 characters and no links. TwiX stores the image in `data/media/` and shows an attachment count on the review card. Retrying the same Telegram message reuses the saved attachment and queue item.
 - `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
 - If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
 - The optional morning digest batches overnight manual-review items. Use `/queue <id>` to open a card from the digest. Timed veto items receive individual cards.
@@ -148,6 +149,8 @@ See [X automation rules](https://help.x.com/en/rules-and-policies/x-automation).
 
 The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the newly published ID. For an action that creates no tweet, return `{"ok":true}`. The `{target}` placeholder passes the user ID for follow or unfollow and the tweet ID for other targeted actions. Adapters can also use `{target_user_id}` and `{target_tweet_id}` explicitly. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` so the claim is durable before the adapter starts.
 
+A standalone `{media}` argument expands to one argv entry per attachment in stored order. It contributes zero entries for a text-only action. The scheduler skips media in live mode unless `execution.xactions.media_upload_verified` is explicitly `true` and the command contains one standalone `{media}` argument after the executable. That flag records operator verification of the configured adapter's upload capability. Media posts use the same `tweet_id` confirmation as text posts.
+
 ### 3.6 Auditor (timer)
 
 - Every 12 hours a burner checks the public parent threads of the two most recent confirmed replies. Absence from the returned replies trips the breaker. The auditor retries failed visibility on the next pass, and a successful check is required before resuming. Public results do not establish why a reply is missing.
@@ -176,6 +179,7 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 | `target_tweet_id` | nullable for original posts |
 | `target_user_id` | |
 | `content` | draft text or the ordered parts of a review-only thread. Rejected drafts and non-content actions can leave it empty. |
+| `media_paths` | nullable JSON list of absolute local attachment paths for a manual post |
 | `autonomy_tier` | 1 · 2 · 3 |
 | `critic_score` | nullable when critic disabled |
 | `linter_flags` | JSON |
