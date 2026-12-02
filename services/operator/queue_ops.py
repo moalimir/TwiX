@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from hashlib import blake2s
 
 from services.auditor.learn import strategy_for
+from services.intelligence.grounding import cited_post
 
 OPEN = ("PENDING_REVIEW", "HELD")
 
@@ -83,6 +84,11 @@ def hold(con: sqlite3.Connection, qid: int) -> bool:
 def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
     if not text.strip():
         return False
+    source = con.execute("SELECT source_url, source_excerpt FROM action_queue WHERE id=?", (qid,)).fetchone()
+    if source is not None and source[0] is not None:
+        text = cited_post(text, *source)
+        if text is None:
+            return False
     cur = con.execute(
         """UPDATE action_queue SET content=?, autonomy_tier=3, auto_release_at=NULL, critic_score=NULL, algo_score=NULL,
            status=CASE WHEN status='AUTO_RELEASED' THEN 'PENDING_REVIEW' ELSE status END

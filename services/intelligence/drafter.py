@@ -27,6 +27,8 @@ def _load(name: str) -> str:
 def thread_data(row: dict) -> dict:
     if row.get("source") == "ideation":
         return {"seed": row.get("text") or ""}
+    if row.get("source") == "sourced":
+        return {"source_url": row["source_url"], "excerpt": row["text"]}
     replies = row.get("top_replies") or []
     if isinstance(replies, str):
         replies = json.loads(replies)
@@ -78,6 +80,9 @@ def build_prompt(row: dict) -> str | None:
         return None
     kind = row.get("source")
     task = ("Expand the operator seed into post or thread candidates." if kind == "ideation" else
+            "Draft standalone post candidates based on the public excerpt. Use only its factual claims. "
+            "Copy any numeric claims verbatim. Omit links from the draft body; TwiX attaches the citation."
+            if kind == "sourced" else
             "Draft quote candidates that add the operator's take to the post." if kind == "curated" else
             "Draft reply or quote candidates for the parent post.")
     return "\n\n".join((task, fenced_data("Source", source),
@@ -95,6 +100,7 @@ def parse_candidates(text: str | None, max_candidates: int = 3, *,
     if not isinstance(items, list) or len(items) < 2:
         return []
     allowed = (("post", "thread") if source == "ideation"
+               else ("post",) if source == "sourced"
                else ("quote",) if source == "curated"
                else ("reply", "quote"))
     candidates = []
@@ -125,7 +131,7 @@ def draft(row: dict, cfg: dict) -> list[Draft]:
         return []
     # Overlay the matching voice profile when present (post voice for originals, Sharp Peer for replies/quotes).
     system = _load("drafter.md")
-    voice = PROMPTS / ("post_voice.md" if row.get("source") == "ideation" else "sharp_peer.md")
+    voice = PROMPTS / ("post_voice.md" if row.get("source") in ("ideation", "sourced") else "sharp_peer.md")
     if voice.is_file():
         system = system + "\n\n" + voice.read_text(encoding="utf-8")
     out = llm.complete(prompt, cfg, system=system)

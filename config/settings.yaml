@@ -43,7 +43,7 @@ gate:
 
 llm:
   provider: auto          # auto/ollama = local Ollama. openrouter and gateway are explicit hosted providers.
-  hosted_public_prompts: false  # required for openrouter/gateway; enable only for discovery with shareable sources and voice samples
+  hosted_public_prompts: false  # required for openrouter/gateway; use only with public sources and shareable voice samples
   gateway_url: null       # OpenAI-compatible base URL (e.g. http://localhost:3000/v1) for provider: gateway; auth via LLM_GATEWAY_API_KEY
   model: "llama3.1"       # ollama model name, openrouter model id, or gateway model id
   local_ideation_model: "llama3.1"  # local seed model when discovery uses OpenRouter
@@ -83,6 +83,7 @@ execution:
     timeout: 120
 
 content:                           # Telegram-submitted / scheduled originals
+  reply_help_enabled: false       # opt in to /reply_help for discovered public posts
   evergreen_buffer_min: 5          # stock target shown in /status
   evergreen_interval_minutes: 120  # minimum spacing between evergreen originals
   auto_warmup_likes: false         # optional discovery proposals, one per eligible candidate

@@ -1,6 +1,6 @@
 # TwiX implementation plan
 
-Updated 2026-12-01. Planned work unless marked verified.
+Updated 2026-12-01. Implementation and acceptance status are listed per phase.
 
 [Product requirements](PRD.md) · [Architecture](ARCHITECTURE.md) · [Ideas](Idea.md)
 
@@ -113,11 +113,11 @@ lint by `action_type`, so no gate change is needed to support both.
 Ordered by readiness. Each phase is independently landable and keeps dry-run on
 and auto-release off.
 
-### 0. Stabilize the baseline (in flight)
+### 0. Stabilize the baseline (live soak pending)
 
-Land the uncommitted hardening: Telegram `allowed_updates` polling fix,
-dispatch-mode line in `/status`, the drafter warning on invalid candidates, and
-real search terms. Run the read-only discovery soak; confirm an expired session
+Baseline hardening has landed, including the Telegram `allowed_updates` polling
+fix, dispatch status, draft warnings, and search terms. Run the read-only
+discovery soak and confirm an expired session
 is reported and the breaker holds. **Exit:** routine discovery and Telegram
 review run cleanly without any new code.
 
@@ -134,25 +134,21 @@ are landed on `feat/content-engine`. Remaining: fill
 from a reference account the operator designates, since the operator has no prior
 content of this kind — before judging draft quality; today it holds only
 placeholders, so every draft inherits generic voice.
-**Exit:** an offline fake and a configured gateway both return valid drafts (met);
-real 9Router endpoint and persona samples pending.
+**Status:** offline provider tests pass. A real 9Router session and reviewed
+persona samples are pending.
 
-### 2. Original text posts (lane D)
+### 2. Original text posts (lane D, offline verified)
 
-Reuse the existing `post` write path. Source = operator submit
-(`enqueue_manual`, already `post`), plus content replicated or adapted from the
-curated accounts that lane B already surfaces — no dedicated GitHub adapter,
-since many accounts already post trending repos and lane B covers them. Draft
-via the gateway in post voice, run the existing gate (lint, dedup, grounding),
-write one `PENDING_REVIEW` row, review in Telegram, finish in `DRY_RUN`. Add a
-**deterministic grounding check**: every number, version, or benchmark in a
-draft must appear verbatim in the cited source the operator supplied — a regex
-check, no LLM — because a wrong fact posted as the operator's own is the costliest
-failure. Still cite the repo/paper. Configure and verify the live XActions `post`
-command with a single human-approved canary; this send-path work runs in parallel
-and does not block drafting, which reaches `DRY_RUN` with no live path.
-**Exit:** a grounded original post is reviewed and reaches `DRY_RUN`; the live
-`post` canary is confirmed against X and the ledger.
+`/draft_public <HTTPS source URL> <public excerpt>` drafts a standalone original
+in post voice from operator-selected material, including items surfaced by
+lane B. The existing gate checks lint, semantic duplication, and factual
+grounding. The deterministic check requires numeric tokens, versions, and
+common benchmark measurements to appear verbatim in the excerpt. Review edits
+repeat that check and retain the citation. Model screening and human review
+cover the meaning of the claims.
+
+**Status:** the fake Telegram review flow reaches `DRY_RUN`. A live `post`
+canary depends on a verified adapter and explicit operator approval.
 
 ### 3. Curated quote-takes (lane B) — landed
 
@@ -167,19 +163,22 @@ watched posts yield quote-take drafts that pass the gate and reach `DRY_RUN`;
 skip paths create no action. Pending: real persona samples, a batched Telegram
 review digest, and the live `quote` canary.
 
-### 4. Hard replies (lane C)
+### 4. Hard replies (lane C, offline verified)
 
-The on-demand difficult-reply workflow, in Sharp Peer voice. Start local: a CLI
-(`scripts/draft_response.py`) takes an operator goal and selected context, makes
-one gateway call, and validates strict JSON `{decision: draft|clarify|skip,
-rationale, evidence}`. Keep private text out of command arguments and shell
-history. Then integrate the public path through the existing reply gate behind an
-opt-in `/reply-help <post ID>` in `bot.py`, Tier 3, no auto-release. Keep gateway
-calls off the bot event loop and outside SQLite write transactions. The private
-path stays local-only: no private text in SQLite, Telegram, logs, or remote
-requests, and no public fallback if local inference fails. **Exit:** a valid
-public reply reviews in Telegram and finishes in `DRY_RUN`; a private excerpt
-drafts locally with no send path.
+`scripts/draft_response.py` takes an operator goal and selected excerpt at
+hidden prompts. It makes one bounded drafting call in Sharp Peer voice and
+validates a JSON object with `decision`, `text`, `rationale`, and `evidence`.
+The private preview uses loopback Ollama and prints locally. `--public` allows
+the configured provider for public inputs.
+
+With `content.reply_help_enabled`, `/reply_help <post ID>` drafts against a fresh,
+locally discovered public target. Successful replies pass the existing gate
+and require Tier 3 review before expiry. Model calls run off the bot event loop
+and outside SQLite write transactions.
+
+**Status:** offline tests cover Telegram approval through `DRY_RUN`, duplicate
+and stale targets, invalid evidence, and local-only private transport. Real
+model quality and operator editing effort are Phase 5 acceptance work.
 
 ### 5. Measure and tune
 

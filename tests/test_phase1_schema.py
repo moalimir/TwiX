@@ -38,6 +38,7 @@ def test_existing_schema(tmp: Path) -> None:
         "    away_automatic             INTEGER NOT NULL DEFAULT 0,\n    next_dispatch_at            TEXT,\n"
         "    last_evergreen_at            TEXT,\n", ""
     ).replace("    target_tweet_id   TEXT,\n    target_user_id    TEXT,\n", "    target_tweet_id   TEXT,\n")
+    old_schema = re.sub(r"^    source_(?:url|excerpt) .*\n", "", old_schema, flags=re.MULTILINE)
     old_schema = re.sub(
         r"CREATE TABLE IF NOT EXISTS (?:review_cards|warmup_responses|follower_snapshots|breaker_alerts) \(.*?\n\);\n",
         "", old_schema, flags=re.DOTALL,
@@ -49,6 +50,7 @@ def test_existing_schema(tmp: Path) -> None:
     assert not con.execute("SELECT 1 FROM sqlite_master WHERE name IN ('follower_snapshots','breaker_alerts')").fetchall()
     con.execute("INSERT INTO discovered_posts (tweet_id, author_id, text) VALUES ('3', '9', 'old post')")
     con.execute("INSERT INTO candidates (user_id, handle) VALUES ('9', 'alice')")
+    con.execute("INSERT INTO action_queue (action_type, content, autonomy_tier) VALUES ('post', 'old draft', 3)")
     con.execute("INSERT INTO system_state (id, mode, auto_release_enabled) VALUES (1, 'AWAY', 0)")
     con.commit()
     con.close()
@@ -60,6 +62,8 @@ def test_existing_schema(tmp: Path) -> None:
     assert con.execute("SELECT text, author_follower_count FROM discovered_posts "
                        "WHERE tweet_id='3'").fetchone() == ("old post", None)
     assert con.execute("SELECT handle, last_posted_at FROM candidates WHERE user_id='9'").fetchone() == ("alice", None)
+    assert con.execute("SELECT content, source_url, source_excerpt FROM action_queue").fetchone() == (
+        "old draft", None, None)
     assert con.execute("SELECT mode, primary_follower_count, primary_follower_sampled_at "
                        "FROM system_state WHERE id=1").fetchone() == ("AWAY", None, None)
     assert tuple(con.execute("SELECT away_automatic,next_dispatch_at,last_evergreen_at FROM system_state").fetchone()) == (

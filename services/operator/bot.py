@@ -3,8 +3,8 @@
 Live polling needs TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and the `telegram`
 package. Offline tests use a fake Telegram transport.
 
-Commands: /status /pause /resume /mode /post /schedule /draft /edit /queue /stats
-/killswitch /reconcile /like /bookmark /response /follow /unfollow.
+Commands: /status /pause /resume /mode /post /schedule /draft /draft_public /reply_help
+/edit /queue /stats /killswitch /reconcile /like /bookmark /response /follow /unfollow.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 from services.common.db import audit_healthy, connect
-from services.intelligence import gate
+from services.intelligence import gate, grounding
 from services.operator import queue_ops, review, scheduler, stats
 from services.operator.executor import confirmed_tweet_id, live_enabled
 from services.operator.review import push_new_cards, review_chat_id
@@ -257,6 +257,44 @@ def _draft_seed(topic: str, cfg: dict) -> dict | None:
     return None
 
 
+async def cmd_draft_public(update, context):
+    if not _operator(update):
+        return
+    args = context.args
+    excerpt = " ".join(args[1:])
+    if not args or not grounding.valid_source(args[0], excerpt):
+        return await _reply(update, "Use /draft_public <HTTPS source URL> <public excerpt> (up to 3500 characters).")
+    bot_data = context.application.bot_data
+    async with bot_data["draft_lock"]:
+        qid = await asyncio.to_thread(_draft_public, args[0], excerpt, bot_data["cfg"])
+    await _reply(update, f"Queued original #{qid} for review." if qid else "No original passed the quality gate.")
+
+
+def _draft_public(url: str, excerpt: str, cfg: dict) -> int | None:
+    with closing(connect()) as con:
+        return gate.process_sourced_post(con, url, excerpt, cfg)
+
+
+async def cmd_reply_help(update, context):
+    if not _operator(update):
+        return
+    bot_data = context.application.bot_data
+    cfg = bot_data["cfg"]
+    if cfg.get("content", {}).get("reply_help_enabled") is not True:
+        return await _reply(update, "Public reply help is disabled.")
+    if len(context.args) != 1 or (tweet_id := _x_id(context.args[0])) is None:
+        return await _reply(update, "Use /reply_help <post ID>.")
+    async with bot_data["draft_lock"]:
+        qid = await asyncio.to_thread(_draft_reply, tweet_id, cfg)
+    await _reply(update, f"Queued reply #{qid} for review." if qid else
+                 "No reply queued. Select a fresh, discovered post with no tracked reply or quote.")
+
+
+def _draft_reply(tweet_id: str, cfg: dict) -> int | None:
+    with closing(connect()) as con:
+        return gate.process_reply_help(con, tweet_id, cfg)
+
+
 async def cmd_edit(update, context):
     if not _operator(update):
         return
@@ -268,7 +306,7 @@ async def cmd_edit(update, context):
         ok = queue_ops.edit(con, qid, text)
     finally:
         con.close()
-    await _reply(update, f"edited #{qid}" if ok else f"#{qid} not editable")
+    await _reply(update, f"Edited #{qid}." if ok else f"#{qid} unchanged. Check its status and source claims.")
 
 
 async def cmd_queue(update, context):
@@ -356,7 +394,8 @@ async def edit_reply(update, context):
         return
     with closing(connect()) as con:
         ok = queue_ops.edit(con, qid, message.text or "")
-    await _reply(update, f"Updated #{qid}. It now requires approval." if ok else f"#{qid} can no longer be edited.")
+    await _reply(update, f"Updated #{qid}. It now requires approval."
+                 if ok else f"#{qid} unchanged. Check its status and source claims.")
 
 
 async def on_button(update, context):
@@ -401,11 +440,12 @@ def build_app(cfg: dict):
     app.bot_data["draft_lock"] = asyncio.Lock()
     for name, fn in [("status", cmd_status), ("pause", cmd_pause), ("resume", cmd_resume),
                      ("killswitch", cmd_killswitch), ("mode", cmd_mode), ("post", cmd_post),
-                     ("schedule", cmd_schedule), ("draft", cmd_draft), ("edit", cmd_edit),
+                     ("schedule", cmd_schedule), ("draft", cmd_draft), ("draft_public", cmd_draft_public),
+                     ("reply_help", cmd_reply_help), ("edit", cmd_edit),
                      ("queue", cmd_queue), ("stats", cmd_stats), ("reconcile", cmd_reconcile),
                      ("like", cmd_reaction), ("bookmark", cmd_reaction), ("response", cmd_response),
                      ("follow", cmd_relationship), ("unfollow", cmd_relationship)]:
-        app.add_handler(CommandHandler(name, fn, block=name != "draft"))
+        app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help")))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & filters.REPLY & ~filters.COMMAND, edit_reply))
     app.add_error_handler(_log_handler_error)

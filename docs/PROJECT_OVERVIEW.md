@@ -8,8 +8,8 @@
 
 TwiX helps one operator find worthwhile X conversations and contribute in their
 own voice. Routine discovery and drafts go through the existing Telegram review
-workflow. A planned on-demand harness helps with harder work such as substantive
-comments, technical disagreements, and replies to sensitive inbound messages.
+workflow. On-demand drafting helps with substantive comments, technical
+disagreements, and replies to sensitive inbound messages.
 
 It is explicitly **low-volume and quality-first**: the operator sets conservative daily caps, deliberately far below mass-automation levels. The exact volume is not fixed yet — it is a tunable setting to be calibrated per account. It is not a mass-automation or spam tool, and its design actively works against behaving like one.
 
@@ -42,9 +42,9 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 - A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats.
 - Dry-run dispatch with durable caps and history. Any automated public publishing needs a supported adapter and a separate live pilot.
 - Visibility + reach auditing and automatic circuit breakers.
-- Original content: operator-submitted and scheduled posts via the bot, plus seeded ideation drafting.
+- Original content: operator-submitted and scheduled posts, local ideation, and sourced originals with citations.
 - Outcome tracking with a feedback loop that tunes drafting from what actually performs, surfaced as growth stats.
-- On-demand assistance for difficult public replies and operator-selected inbound messages (planned).
+- On-demand public reply review in Telegram and private reply previews in Terminal.
 
 ### Out of scope
 - High-volume posting, mass following/unfollowing, or follow-churn tactics.
@@ -60,7 +60,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
 | Execution / write | Dry-run backend and adapter interface | The browser-backed scaffold is unverified. Supported live public publishing is a separate milestone. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
-| Intelligence | Python + Ollama / OpenRouter + local embeddings | Routine scoring and drafting. The planned harness handles selected difficult cases with bounded context and no execution tools. |
+| Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
 | Control plane | Telegram bot | Phone-friendly draft cards with inline controls and operational commands. |
 | Process mgmt | `systemd` user units (or `supervisord`) | Supervises two services + one timer with restart + fail-closed startup checks. |
 
@@ -86,7 +86,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 
 Unofficial discovery carries platform and maintenance risk. X prohibits
 scripted website automation and places additional requirements on automated
-replies. The planned harness can draft responses without taking actions on X.
+replies. Private previews stay in Terminal and public drafts require review.
 Review the rules and any required approvals before enabling public publishing
 through a supported API. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 

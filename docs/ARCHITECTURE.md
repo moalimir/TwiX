@@ -1,6 +1,6 @@
 # TwiX — Architecture
 
-> Local-first pipeline with a single SQLite queue and ledger. Reasoning is separate from execution. The on-demand workflow for difficult replies is planned.
+> Local-first pipeline with a single SQLite queue and ledger. Reasoning is separate from execution.
 
 This document is the optimized design. It deliberately collapses the earlier six-plane / five-service sketch into **two long-running services plus one scheduled auditor**, because the target volume is deliberately low and human-reviewable (exact caps are tunable and calibrated per account, not fixed up front), which does not justify more moving parts, and fewer parts means fewer failure modes to reason about.
 
@@ -69,7 +69,7 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
 
 A larger deployment could split the bot from the scheduler, but at this volume two asyncio tasks in one process are simpler and share the inactivity clock for free.
 
-### 2.1 On-demand difficult replies (planned)
+### 2.1 On-demand difficult replies
 
 ```text
 Operator-selected context → compact context packet → isolated harness + model
@@ -78,16 +78,15 @@ Operator-selected context → compact context packet → isolated harness + mode
   private draft → local preview → operator sends in X
 ```
 
-The request starts in a local command. Public replies can later use a Telegram
-entry point keyed by a trusted post ID. The editorial skill and approved voice
-examples supply instructions. Source excerpts are fenced data. The harness
-makes one bounded call by default and returns a decision with evidence IDs.
-TwiX owns any optional context lookup for the selected public target. The model
-has no browser, shell, MCP, or write access.
+The local command accepts hidden input. The opt-in Telegram command looks up a
+post ID in the local discovery store. The editorial prompt and approved voice
+examples guide a single bounded drafting call. Source excerpts are fenced data.
+The decision identifies its evidence by excerpt ID. The model has no browser,
+shell, MCP, or write access.
 
 Public proposals use the existing queue with a distinct source, Tier 3, no
-auto-release time, and the existing reply expiry. A stale or unverified target
-can get a local preview. A duplicate cannot replace a tracked reply or quote.
+auto-release time, and the existing reply expiry. Stale, unverified, or already
+tracked targets are ineligible for queueing. The local command can preview a supplied excerpt.
 Private messages and drafts stay out of Telegram, SQLite, and harness
 transcripts. The [implementation plan](IMPLEMENTATION_PLAN.md) defines the
 delivery order and checks.
@@ -184,7 +183,8 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 | `status` | `PENDING_REVIEW` · `APPROVED` · `AUTO_RELEASED` · `EXECUTING` · `EXECUTION_UNKNOWN` · `EXECUTED` · `REJECTED` · `EXPIRED` · `FAILED` · `HELD` · `DRY_RUN` |
 | `created_at` · `auto_release_at` · `expires_at` | |
 | `executed_tweet_id` | set on execution |
-| `source` | `discovered` · `manual` · `ideation` |
+| `source` | `discovered` · `manual` · `ideation` · `curated` · `sourced` · `reply_help` |
+| `source_url` · `source_excerpt` | public citation and evidence retained for sourced originals and edit checks |
 | `scheduled_for` | nullable; earliest run time for manual/evergreen posts |
 | `strategy` | growth play (bandit arm) this action belongs to |
 | `algo_score` | weighted score from TwiX estimates and pinned xAI defaults when available |

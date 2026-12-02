@@ -190,12 +190,27 @@ alert retry offline. Live dispatch is still unverified. Keep dry-run on until
 there is a verified, supported adapter and an explicitly approved Tier 3 pilot.
 Keep Tier 1 live dispatch and Tier 2 auto-release off for the pilot.
 
-## Planned assistance for difficult replies
+## Sourced originals and difficult replies
 
-The [implementation plan](docs/IMPLEMENTATION_PLAN.md) adds an on-demand harness
-for substantive public replies and sensitive inbound messages. Public replies
-will use the existing review queue. Private messages will use a local preview
-for manual sending. This workflow is not implemented yet.
+Run `python scripts/init_db.py` to add source citations and excerpts to the
+queue schema before restarting the services.
+
+- Use `/draft_public <HTTPS source URL> <public excerpt>` for a standalone
+  original grounded in a public repo, paper, or post. Supply the excerpt
+  directly. TwiX keeps it with the review item, checks numeric claims on drafts
+  and edits, and appends the citation. An explicitly enabled hosted provider can
+  receive this material. `/draft <topic>` still uses local Ollama.
+- Set `content.reply_help_enabled: true` to use `/reply_help <post ID>` on a
+  fresh post already captured by discovery. Approve the Tier 3 draft from its
+  Telegram review card before the usual reply expiry.
+- Run `python scripts/draft_response.py` for a private reply preview. Enter a
+  goal and one-line excerpt at the hidden prompts. The command uses local Ollama
+  and prints the result in Terminal. Add `--public` only when both inputs can go
+  to the configured provider. Hosted authentication for this command comes
+  from the process environment.
+
+The [implementation plan](docs/IMPLEMENTATION_PLAN.md) tracks offline checks
+and remaining operator acceptance work.
 
 ## Notes
 
