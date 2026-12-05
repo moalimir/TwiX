@@ -72,6 +72,15 @@ def public_excerpts(row: dict) -> dict[str, str]:
     }
 
 
+def private_config(cfg: dict, hosted: bool) -> dict:
+    """Private excerpts stay on local Ollama unless the operator opts into the configured provider."""
+    options = cfg.get("llm", {})
+    if hosted or options.get("provider", "auto") in ("auto", "ollama"):
+        return cfg
+    return {"llm": {**options, "provider": "ollama", "critic_model": None,
+                    "model": options.get("local_ideation_model") or llm.LOCAL_MODEL}}
+
+
 def draft(goal: str, excerpts: dict[str, str], cfg: dict) -> Decision | None:
     if not goal.strip() or len(goal) > MAX_GOAL or not excerpts.get("parent"):
         return None
@@ -85,4 +94,4 @@ def draft(goal: str, excerpts: dict[str, str], cfg: dict) -> Decision | None:
     prompt = drafter.fenced_data("Editorial context", {"goal": goal, "excerpts": excerpts})
     if samples:
         prompt += "\n\n" + drafter.fenced_data("Voice samples (style only)", [s[:500] for s in samples])
-    return parse(llm.complete(prompt, cfg, system=system), excerpts)
+    return parse(llm.complete(prompt, cfg, system=system, task="response"), excerpts)

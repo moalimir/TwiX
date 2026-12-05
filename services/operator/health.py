@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 
 from services.common.config import ROOT
@@ -10,6 +12,7 @@ from services.common.db import audit_healthy
 from services.intelligence import llm
 
 PROBE_TIMEOUT = 5
+ACCOUNTS_DB = ROOT / "data" / "accounts.db"
 
 
 def _get(url: str, headers: dict | None = None) -> dict:
@@ -60,12 +63,37 @@ def _ollama_probe(name: str, model: str | None, ollama_models=_ollama_models) ->
     return {"name": f"{name} · {model}", "ok": ok, "detail": detail}
 
 
+def burner_handles(path: Path | None = None) -> set[str]:
+    """Lower-case discovery burner usernames, read-only; empty when unavailable."""
+    path = path or ACCOUNTS_DB
+    if not path.is_file():
+        return set()
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            return {str(u).lower() for (u,) in con.execute("SELECT username FROM accounts")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return set()
+
+
+def identity_overlap(cfg: dict, handles: set[str] | None = None) -> str | None:
+    """Warn when the primary account is also a discovery burner (identity isolation)."""
+    primary = (cfg.get("discovery", {}).get("primary_handle") or "").lstrip("@").lower()
+    if primary and primary in (burner_handles() if handles is None else handles):
+        return (f"@{primary} is both the primary account and a discovery burner. Acceptable for dry-run "
+                "tests only: an account always sees its own replies, so visibility audits prove nothing, "
+                "and live writes would mix identities.")
+    return None
+
+
 def _burner_probe() -> dict:
     try:
         from twscrape import API
 
         async def info():
-            return await API(str(ROOT / "data" / "accounts.db")).pool.accounts_info()
+            return await API(str(ACCOUNTS_DB)).pool.accounts_info()
 
         accounts = asyncio.run(info())
         active = sum(1 for a in accounts if a["active"] and a["logged_in"])
@@ -110,9 +138,13 @@ def check(con, cfg: dict, now: datetime | None = None, *, probes: bool = True) -
     if probes:
         options = cfg.get("llm", {})
         results += [_chat_probe(cfg),
-                    _ollama_probe("Embeddings", options.get("embedding_model", "nomic-embed-text")),
-                    _ollama_probe("Local ideation", options.get("local_ideation_model", llm.LOCAL_MODEL)),
-                    _burner_probe()]
+                    _ollama_probe("Embeddings", options.get("embedding_model", "nomic-embed-text"))]
+        seed = llm.local_seed_config(cfg)["llm"]
+        if seed is not options:  # seeds route to local Ollama
+            results.append(_ollama_probe("Local ideation", seed["model"]))
+        results.append(_burner_probe())
+        if overlap := identity_overlap(cfg):
+            results.append({"name": "Identity isolation", "ok": False, "detail": overlap})
     try:
         return results + _activity(con, cfg, now)
     except Exception as exc:  # a malformed timestamp must not hide the other probes

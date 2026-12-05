@@ -115,7 +115,7 @@ delivery order and checks.
 
 ### 3.3 Operator — control bot (Telegram)
 - Sends draft cards with content, target links, scores, and a Tier 2 countdown. SQLite stores the Telegram receipt after delivery so failed sends are retried and restarts retain confirmed deliveries. A send interrupted before receipt persistence can produce a duplicate card for the same action. Inline edits hold the item and clear timed release. Approval buttons are tied to the content revision shown on the card.
-- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta); `/health` (model gateway, Ollama models, burner pool, Telegram config, and last worker, auditor, and operator activity).
+- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta); `/health` (model gateway, Ollama models, burner pool, Telegram config, and last worker, auditor, and operator activity); `/ask <plain words>` (§3.3b).
 - An image sent or forwarded in the authorized private Telegram chat creates a Tier 3 manual post. The caption must have 1–280 characters and no links. TwiX stores the image in `data/media/` and shows an attachment count on the review card. Retrying the same Telegram message reuses the saved attachment and queue item.
 - `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
 - If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
@@ -131,6 +131,20 @@ delivery order and checks.
 - Media uploads are checked by magic bytes and size (5 MB), stored content-addressed in the media folder, and pass the same caption lint as Telegram media posts.
 - Reports are read-only aggregates over the queue, ledger, audit log, outcomes, candidates, and follower snapshots.
 - Only actions update `last_human_interaction_at`; an open, auto-refreshing tab does not keep the system out of AWAY.
+- Settings: an allow-list of validated keys is written to `config/settings.local.yaml` (gitignored, 0600), which `services.common.config.settings()` deep-merges over `settings.yaml`. `execution.dry_run`, auto-release, `content.tier1_live_enabled`, and `execution.xactions.command` are not editable there. Long-running services read settings at start.
+- Runs: one-shot discovery and audit passes start the same CLI entry points as child processes; none has a write path to X.
+- The discovery session form stores burner cookies in `data/accounts.db` (0600) through twscrape, like `scripts/add_account.py`. Values are never echoed or logged.
+- Private reply previews return the draft to the browser only; nothing reaches the queue, logs, or disk.
+- Health flags a primary handle that is also a discovery burner: acceptable for dry-run tests, never for live writes.
+
+### 3.3b Plain-words commands (assistant)
+- `services/operator/assistant.py` backs the dashboard's Ask view and Telegram `/ask`. The operator describes what they want; the model (gateway task `assistant`) answers with JSON steps drawn from a fixed allow-list: `status`, `queue`, `stats`, `pause`, `killswitch`, `resume`, `mode`, `post`, `draft`, `approve`, `hold`, `drop`, `edit`. It never gets SQL, a shell, files, or the executor.
+- The prompt carries the operator's request as trusted text and the mode, breaker, and open queue inside data fences, because queue drafts derive from untrusted posts.
+- Every argument is type-checked and every queue ID must name an open item. One invalid step refuses the whole plan; nothing is trimmed or guessed. Ambiguous requests get a clarifying question.
+- Read-only plans run at once. Any other plan waits for an explicit confirm and expires after `assistant.confirm_minutes`. `approve` pins the draft revision seen at planning time, so a later edit makes it fail.
+- Each confirmed step runs through the same handler as the typed command (`queue_ops`, `scheduler.trip`, the bot's `resume`/`killswitch` guards), so caps, breakers, revision checks, and `last_human_interaction_at` behave the same. The scheduler stays the sole dispatcher.
+- Plans are durable rows in `command_plans`. `PROPOSED -> RUNNING` is one guarded update, so a double click or a Telegram retry cannot run a plan twice. Each step's result is saved as it finishes, and the first failure stops the plan (`PARTIAL` or `FAILED`). A run cut off by a crash becomes `INTERRUPTED` after 15 minutes and is never re-run.
+- Safety alerts are attached to each plan: live dispatch on, approvals, resuming over a named breaker, mode changes, and bulk drops. High-impact plans need a second confirmation in the dashboard. Failed, partial, and interrupted plans raise a toast and an optional desktop alert.
 
 ### 3.4 Operator — scheduler / dispatcher (sole write authority)
 Polls on jittered 3–5 minute intervals. Claims occur within configured local waking hours. Each tick proceeds in order.
@@ -213,6 +227,9 @@ Follow-back prospects: fit score, follower band, following/follower ratio, `last
 
 ### `audit_log`
 Visibility, reach evidence, breaker events, and dry-run samples with timestamps. `breaker_alerts` stores successful Telegram delivery receipts per breaker event and chat.
+
+### `command_plans`
+One row per plain-words request: source (`dashboard` or `telegram`), request text, the model's reply, validated steps, alerts, per-step results, status, model, and UTC times for creation, expiry, start, and finish.
 
 ### `outcomes`
 Per-executed-content engagement samples (likes, replies, and reposts including quotes) at `1h`/`24h` stages. The public sampler leaves the profile-visit and attributed-follow fields null. Follow-back is read from `candidates.followed_back` with its observation date, and `follower_snapshots` stores public counts by account and date.

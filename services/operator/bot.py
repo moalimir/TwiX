@@ -4,7 +4,7 @@ Live polling needs TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and the `telegram`
 package. Offline tests use a fake Telegram transport.
 
 Commands: /status /pause /resume /mode /post /schedule /draft /draft_public /reply_help
-/edit /queue /stats /health /killswitch /reconcile /like /bookmark /response /follow /unfollow.
+/edit /queue /stats /health /killswitch /reconcile /like /bookmark /response /follow /unfollow /ask.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile
 
 from services.common.db import audit_healthy, connect
 from services.intelligence import gate, grounding
-from services.operator import health, media, queue_ops, review, scheduler, stats
+from services.operator import assistant, health, media, queue_ops, review, scheduler, stats
 from services.operator.executor import confirmed_tweet_id, live_enabled
 from services.operator.review import push_new_cards, review_chat_id
 from services.worker.ingest import target_follower_band
@@ -483,10 +483,68 @@ async def edit_reply(update, context):
                  if ok else f"#{qid} unchanged. Check its status and source claims.")
 
 
+def _plan_markup(plan: dict):
+    if not plan["needs_confirm"]:
+        return None
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+    high = any(s["risk"] == "high" for s in plan["steps"])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Run anyway" if high else "Run", callback_data=f"plan:run:{plan['id']}"),
+                                  InlineKeyboardButton("Cancel", callback_data=f"plan:cancel:{plan['id']}")]])
+
+
+def _ask(request: str, cfg: dict) -> dict | str:
+    with closing(connect()) as con:
+        try:
+            return assistant.propose(con, cfg, request, "telegram")
+        except assistant.InputError as exc:
+            return str(exc)
+
+
+async def cmd_ask(update, context):
+    if not _operator(update):
+        return
+    request = " ".join(context.args)
+    if not request:
+        return await _reply(update, "Use /ask <what you want in plain words>.")
+    bot_data = context.application.bot_data
+    async with bot_data["draft_lock"]:
+        plan = await asyncio.to_thread(_ask, request, bot_data["cfg"])
+    if isinstance(plan, str):
+        return await _reply(update, plan)
+    await update.effective_message.reply_text(assistant.format_plan(plan), reply_markup=_plan_markup(plan))
+
+
+def _plan_button(action: str, plan_id: int, cfg: dict) -> str:
+    with closing(connect()) as con:
+        try:
+            if action == "cancel":
+                return assistant.format_plan(assistant.cancel(con, plan_id))
+            return assistant.format_plan(assistant.confirm(con, cfg, plan_id))
+        except assistant.Conflict as exc:
+            return str(exc)
+
+
+async def on_plan_button(update, context):
+    query = update.callback_query
+    parts = (query.data or "").split(":")
+    plan_id = _queue_id(parts[2]) if len(parts) == 3 else None
+    action = parts[1] if len(parts) == 3 else ""
+    if plan_id is None or action not in ("run", "cancel"):
+        return await query.answer("Unavailable action")
+    await query.answer("Running…" if action == "run" else "Cancelling…")
+    bot_data = context.application.bot_data
+    async with bot_data["draft_lock"]:  # a plan may draft; one model call at a time
+        text = await asyncio.to_thread(_plan_button, action, plan_id, bot_data["cfg"])
+    await query.edit_message_text(text[:4000])
+
+
 async def on_button(update, context):
     if not _operator(update):
         return
     query = update.callback_query
+    if (query.data or "").startswith("plan:"):
+        return await on_plan_button(update, context)
     action, _, raw_id = (query.data or "").partition(":")
     raw_id, _, revision = raw_id.partition(":")
     qid = _queue_id(raw_id)
@@ -529,8 +587,8 @@ def build_app(cfg: dict):
                      ("reply_help", cmd_reply_help), ("edit", cmd_edit),
                      ("queue", cmd_queue), ("stats", cmd_stats), ("health", cmd_health), ("reconcile", cmd_reconcile),
                      ("like", cmd_reaction), ("bookmark", cmd_reaction), ("response", cmd_response),
-                     ("follow", cmd_relationship), ("unfollow", cmd_relationship)]:
-        app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help", "health")))
+                     ("follow", cmd_relationship), ("unfollow", cmd_relationship), ("ask", cmd_ask)]:
+        app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help", "health", "ask")))
     app.add_handler(CallbackQueryHandler(on_button))
     # Keep pause and kill-switch commands responsive while Telegram downloads an image.
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ingest_media, block=False))

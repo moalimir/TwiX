@@ -8,11 +8,9 @@ import warnings
 from getpass import GetPassWarning, getpass
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.common.config import SETTINGS_PATH
-from services.intelligence import llm, response
+from services.common.config import settings
+from services.intelligence import response
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,10 +29,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Provide a goal up to 500 characters and an excerpt up to 3500 characters.", file=sys.stderr)
         return 2
 
-    cfg = yaml.safe_load(SETTINGS_PATH.read_text(encoding="utf-8"))
-    if not args.public:
-        options = llm.local_seed_config(cfg).get("llm", {})
-        cfg = {"llm": {**options, "provider": "ollama"}}
+    cfg = settings()
+    cfg = response.private_config(cfg, args.public or cfg.get("llm", {}).get("private_replies_hosted") is True)
     result = response.draft(goal, {"parent": excerpt}, cfg)
     if result is None:
         print("No valid response received.", file=sys.stderr)

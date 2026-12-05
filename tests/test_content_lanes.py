@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 
+import yaml
+
 from test_gate import CFG as GATE_CFG, FAKE, GOOD, _con
 from test_phase3 import TELEGRAM, FakeTelegram, _connector, config
 
@@ -161,7 +163,7 @@ def test_reply_parser_and_private_transport(tmp: Path):
     for failure in (False, True):
         post.reset_mock()
         post.side_effect = OSError() if failure else None
-        with patch.object(draft_response, "SETTINGS_PATH", path), \
+        with patch.object(draft_response, "settings", lambda: yaml.safe_load(path.read_text())), \
                 patch.object(draft_response, "getpass", side_effect=["Goal", private]), \
                 patch.dict(os.environ, {"OLLAMA_HOST": "http://localhost:11434"}), \
                 patch.dict(sys.modules, {"httpx": Obj(post=post)}), \

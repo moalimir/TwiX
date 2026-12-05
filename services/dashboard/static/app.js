@@ -15,7 +15,7 @@ window.addEventListener("hashchange", () => location.reload());
 const state = {
   view: "overview", overview: null, queue: [], scope: "open", selected: null, lookup: null,
   activityTab: "decided", draftDirty: false, busy: false, alerts: localStorage.getItem("twix-alerts") === "on",
-  seen: null, authFailed: false,
+  seen: null, authFailed: false, ask: null, askText: "", askBad: null, expanded: new Set(), activityQuery: "", openLogs: new Set(), settingsSection: "Discovery", settingsQuery: "",
 };
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
@@ -160,12 +160,13 @@ function renderAlertsButton() {
 // ---- views ----
 const VIEWS = {
   overview: { title: "Overview", sub: "Live state of discovery, review, dispatch and audits", render: renderOverview },
+  ask: { title: "Ask", sub: "Describe what you want; the model proposes allow-listed commands you confirm", render: renderAsk },
   review: { title: "Review", sub: "Approve, edit, hold or drop drafts · keys J/K, A, E, H, D", render: renderReview },
   reports: { title: "Reports", sub: "Throughput, acceptance, quality, breakers, strategy and audience", render: renderReports },
   activity: { title: "Activity", sub: "Decisions, ledger, audits, discovery, outcomes and candidates", render: renderActivity },
   compose: { title: "Compose", sub: "Originals, media, drafts, engagement, warm-up responses, reconciliation", render: renderCompose },
-  health: { title: "Health", sub: "Probe the model gateway, Ollama, burners, Telegram and services", render: renderHealth },
-  config: { title: "Config", sub: "Read-only view of config/settings.yaml", render: renderConfig },
+  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and the discovery session", render: renderHealth },
+  settings: { title: "Settings", sub: "Discovery, schedule, budgets, gate, models, content, learning and audits", render: renderSettings },
 };
 
 function kpi(label, value, foot) {
@@ -529,41 +530,147 @@ async function renderReports(el) {
 // ---- activity ----
 function csv(rows) {
   const keys = Object.keys(rows[0] || {});
-  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const cell = (v) => `"${String(v !== null && typeof v === "object" ? JSON.stringify(v) : v ?? "").replace(/"/g, '""')}"`;
   return [keys.map(cell).join(","), ...rows.map((r) => keys.map((k) => cell(r[k])).join(","))].join("\n");
 }
 
+// ---- activity: compact rows that expand in place ----
+const compact = (v) => {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = Number(v), a = Math.abs(n);
+  if (a >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
+  if (a >= 1e4) return `${Math.round(n / 1e3)}K`;
+  if (a >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(n);
+};
+const xPost = (id) => `https://x.com/i/status/${encodeURIComponent(id)}`;
+const xUser = (handle) => `https://x.com/${encodeURIComponent(handle)}`;
+const xUid = (id) => `https://x.com/i/user/${encodeURIComponent(id)}`;
+const extLink = (href, label) => h("a", { class: "chip accent", href, target: "_blank", rel: "noopener noreferrer" }, `${label} ↗`);
+const when = (v) => h("span", { class: "nowrap", title: local(v) }, ago(v));
+function chevron() {
+  const svg = s("svg", { viewBox: "0 0 12 12", "aria-hidden": "true" });
+  svg.append(s("path", { d: "M4.5 2.5L8 6l-3.5 3.5" }));
+  return svg;
+}
+const LONG_FIELDS = new Set(["content", "text", "author_bio", "top_replies", "result"]);
+const labelize = (k) => k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+function fmtField(k, v) {
+  if (/(_at|_for)$/.test(k)) return `${local(v)} · ${ago(v)}`;
+  if (/_flag$/.test(k)) return v ? "Yes" : "No";
+  if (typeof v === "number" && !Number.isInteger(v)) return String(+v.toFixed(3));
+  if (typeof v === "string" && v.startsWith("[")) {
+    try { const a = JSON.parse(v); if (Array.isArray(a)) return a.length ? a.join(", ") : "None"; } catch { /* plain text */ }
+  }
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
+}
+function prettyJSON(v) { try { return JSON.stringify(JSON.parse(v), null, 2); } catch { return v; } }
+
+const ACTIVITY = {
+  decided: { label: "Decisions", key: (r) => r.id, text: (r) => r.content,
+    cols: [["#", (r) => h("span", { class: "mono" }, r.id)], ["Type", (r) => chip(r.action_type, "accent")], ["Status", (r) => chip(r.status, STATUS_KIND[r.status])],
+      ["Source", (r) => r.source || "—"], ["Content", (r) => r.content || r.target_tweet_id || r.target_user_id || "—", "clip"], ["Created", (r) => when(r.created_at)]],
+    links: (r) => [r.executed_tweet_id && extLink(xPost(r.executed_tweet_id), "Posted"), r.target_tweet_id && extLink(xPost(r.target_tweet_id), "Target post"),
+      r.target_user_id && extLink(xUid(r.target_user_id), "Target account")] },
+  ledger: { label: "Ledger", key: (r) => r.id, text: () => null,
+    cols: [["#", (r) => h("span", { class: "mono" }, r.id)], ["Type", (r) => chip(r.action_type, "accent")], ["Target", (r) => r.target_tweet_id || r.target_user_id || "—", "clip"],
+      ["Account", (r) => r.account || "—"], ["When", (r) => when(r.executed_at)]],
+    links: (r) => [r.executed_tweet_id && extLink(xPost(r.executed_tweet_id), "Result"), r.target_tweet_id && extLink(xPost(r.target_tweet_id), "Target post")] },
+  audit: { label: "Audit log", key: (r) => r.id, text: (r) => (r.result ? prettyJSON(r.result) : null), mono: true,
+    cols: [["#", (r) => h("span", { class: "mono" }, r.id)], ["Kind", (r) => chip(r.kind, r.kind === "breaker" ? "bad" : "")], ["Result", (r) => r.result || "—", "clip"],
+      ["When", (r) => when(r.sampled_at)]],
+    links: (r) => [r.tweet_id && extLink(xPost(r.tweet_id), "Post")] },
+  discovered: { label: "Discovered", key: (r) => r.tweet_id, text: (r) => r.text, untrusted: true,
+    cols: [["Author", (r) => h("strong", {}, `@${r.author_handle || "?"}`)], ["Followers", (r) => compact(r.author_follower_count), "num"],
+      ["Post", (r) => (r.text || "").replace(/\s+/g, " "), "clip"], ["Velocity", (r) => num(r.velocity, 2), "num"], ["Posted", (r) => when(r.posted_at)]],
+    extra: (r) => [r.author_bio ? h("div", { class: "reply" }, h("strong", {}, "Bio "), r.author_bio) : null,
+      r.top_replies?.length ? h("div", { class: "replies" }, h("div", { class: "section-label" }, `Top replies (${r.top_replies.length})`),
+        r.top_replies.map((p) => h("div", { class: "reply" }, h("strong", {}, `@${p.handle || "?"} `), p.text || ""))) : null],
+    links: (r) => [extLink(xPost(r.tweet_id), "Open post"), r.author_handle && extLink(xUser(r.author_handle), `@${r.author_handle}`)] },
+  outcomes: { label: "Outcomes", key: (r) => `${r.executed_tweet_id}:${r.sample_stage}:${r.sampled_at}`, text: (r) => r.content,
+    cols: [["Type", (r) => chip(r.action_type || "?", "accent")], ["Stage", (r) => r.sample_stage], ["Likes", (r) => compact(r.likes), "num"],
+      ["Replies", (r) => compact(r.replies), "num"], ["Reposts", (r) => compact(r.reposts), "num"], ["Content", (r) => r.content || "—", "clip"], ["Sampled", (r) => when(r.sampled_at)]],
+    links: (r) => [r.executed_tweet_id && extLink(xPost(r.executed_tweet_id), "Post")] },
+  candidates: { label: "Candidates", key: (r) => r.user_id, text: () => null,
+    cols: [["Handle", (r) => h("strong", {}, `@${r.handle || "?"}`)], ["Followers", (r) => compact(r.follower_count), "num"], ["F/F", (r) => num(r.ff_ratio, 2), "num"],
+      ["Fit", (r) => num(r.fit_score, 2), "num"], ["Warm-up", (r) => chip(r.warmup_status || "none", r.warmup_status && r.warmup_status !== "none" ? "accent" : "")],
+      ["Followed", (r) => (r.followed_at ? when(r.followed_at) : "—")], ["Back", (r) => (r.followed_back == null ? "—" : r.followed_back ? chip("yes", "ok") : "no")],
+      ["Last seen", (r) => when(r.last_posted_at)]],
+    links: (r) => [r.handle && extLink(xUser(r.handle), "Profile")] },
+};
+
+function detailBody(spec, r) {
+  const text = spec.text(r);
+  const fields = Object.entries(r).filter(([k, v]) => v !== null && v !== "" && !LONG_FIELDS.has(k) && !(Array.isArray(v) && !v.length));
+  return h("div", {},
+    spec.untrusted ? chip("Untrusted source text", "warn") : null,
+    text ? h("div", { class: `detail-text ${spec.mono ? "mono" : ""}` }, text) : null,
+    spec.extra ? spec.extra(r) : null,
+    h("dl", { class: "detail-grid" }, fields.flatMap(([k, v]) => [h("div", {}, h("dt", {}, labelize(k)), h("dd", {}, fmtField(k, v)))])),
+    h("div", { class: "detail-links" }, spec.links(r).filter(Boolean)));
+}
+
+function rowsTable(tab, spec, rows) {
+  const tbody = h("tbody");
+  for (const r of rows) {
+    const id = `${tab}:${spec.key(r)}`;
+    const open = state.expanded.has(id);
+    const toggle = h("button", { class: "rowtoggle", "aria-expanded": String(open), "aria-label": "Show details" }, chevron());
+    const main = h("tr", { class: `main ${open ? "open" : ""}` }, h("td", { class: "chev" }, toggle),
+      spec.cols.map(([, f, cls]) => h("td", { class: cls }, f(r))));
+    const cell = h("td", { colspan: spec.cols.length + 1 }, open ? detailBody(spec, r) : null);
+    const detail = h("tr", { class: "detail", hidden: !open }, cell);
+    const flip = () => {
+      const now = !state.expanded.has(id);
+      if (now) state.expanded.add(id); else state.expanded.delete(id);
+      main.classList.toggle("open", now);
+      detail.hidden = !now;
+      toggle.setAttribute("aria-expanded", String(now));
+      if (now && !cell.firstChild) cell.append(detailBody(spec, r));
+    };
+    main.addEventListener("click", (e) => {
+      if (e.target.closest("a, button") || String(window.getSelection())) return;
+      flip();
+    });
+    toggle.addEventListener("click", flip);
+    tbody.append(main, detail);
+  }
+  return h("div", { class: "table-wrap rows" }, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", { class: "chev" }, h("span", { class: "faint" }, "")),
+      spec.cols.map(([c, , cls]) => h("th", { class: cls === "num" ? "num" : null }, c)))), tbody));
+}
+
+function searchBox(placeholder, value, onInput) {
+  const input = h("input", { type: "search", placeholder, value, "aria-label": placeholder });
+  input.addEventListener("input", () => onInput(input.value));
+  const glass = s("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round" });
+  glass.append(s("circle", { cx: "7", cy: "7", r: "4.6" }), s("path", { d: "M10.5 10.5L14 14" }));
+  return h("div", { class: "search" }, glass, input);
+}
+
 async function renderActivity(el) {
-  const tabs = [["decided", "Decisions"], ["ledger", "Ledger"], ["audit", "Audit log"], ["discovered", "Discovered"],
-    ["outcomes", "Outcomes"], ["candidates", "Candidates"]];
   const exportBtn = h("button", { class: "btn btn-small", disabled: true }, "Export CSV");
-  el.append(h("div", { class: "toolbar" }, h("div", { class: "tabs" }, tabs.map(([k, label]) =>
-    h("button", { class: `tab ${state.activityTab === k ? "active" : ""}`, onclick: () => { state.activityTab = k; render(); } }, label))),
-    h("span", { class: "spacer" }), exportBtn));
-  const holder = h("div", {}, h("div", { class: "empty" }, "Loading…"));
-  el.append(holder);
+  const collapse = h("button", { class: "btn btn-small" }, "Collapse all");
+  const holder = h("div", {}, emptyCard("Loading…"));
+  const foot = h("div", { class: "table-foot" });
+  let rows = [];
+  const draw = () => {
+    const q = state.activityQuery.trim().toLowerCase();
+    const shown = q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q)) : rows;
+    const spec = ACTIVITY[state.activityTab];
+    holder.replaceChildren(shown.length ? rowsTable(state.activityTab, spec, shown) : emptyCard(q ? "No rows match the search" : "No records yet"));
+    foot.textContent = rows.length ? `Showing ${shown.length} of ${rows.length} · newest first · click a row for details` : "";
+  };
+  collapse.addEventListener("click", () => { state.expanded.clear(); draw(); });
+  el.append(h("div", { class: "toolbar" },
+    h("div", { class: "tabs" }, Object.entries(ACTIVITY).map(([k, spec]) =>
+      h("button", { class: `tab ${state.activityTab === k ? "active" : ""}`, onclick: () => { state.activityTab = k; render(); } }, spec.label))),
+    h("span", { class: "spacer" }), searchBox("Search rows", state.activityQuery, (v) => { state.activityQuery = v; draw(); }), collapse, exportBtn),
+    holder, foot);
   let data;
-  try { data = await api("/api/activity"); } catch (e) { holder.replaceChildren(h("div", { class: "empty" }, e.message)); return; }
-  const tweet = (id) => (id ? h("a", { class: "mono", href: `https://x.com/i/status/${encodeURIComponent(id)}`, target: "_blank", rel: "noopener noreferrer" }, id) : "—");
-  const cols = {
-    decided: [["#", (r) => r.id], ["Type", (r) => chip(r.action_type, "accent")], ["Status", (r) => chip(r.status, STATUS_KIND[r.status])],
-      ["Source", (r) => r.source], ["Content", (r) => r.content || r.target_tweet_id || r.target_user_id || "—", "text"],
-      ["Posted", (r) => tweet(r.executed_tweet_id)], ["Created", (r) => ago(r.created_at)]],
-    ledger: [["#", (r) => r.id], ["Type", (r) => chip(r.action_type, "accent")], ["Target", (r) => r.target_tweet_id || r.target_user_id || "—"],
-      ["Result", (r) => tweet(r.executed_tweet_id)], ["Account", (r) => r.account || "—"], ["When", (r) => ago(r.executed_at)]],
-    audit: [["#", (r) => r.id], ["Kind", (r) => chip(r.kind, r.kind === "breaker" ? "bad" : "")], ["Tweet", (r) => r.tweet_id || "—"],
-      ["Result", (r) => r.result || "—", "text"], ["When", (r) => ago(r.sampled_at)]],
-    discovered: [["Author", (r) => `@${r.author_handle || "?"}`], ["Followers", (r) => r.author_follower_count ?? "—", "num"],
-      ["Post", (r) => r.text || "", "text"], ["Velocity", (r) => num(r.velocity, 2), "num"], ["Posted", (r) => ago(r.posted_at)], ["Link", (r) => tweet(r.tweet_id)]],
-    outcomes: [["Post", (r) => tweet(r.executed_tweet_id)], ["Type", (r) => chip(r.action_type || "?", "accent")], ["Stage", (r) => r.sample_stage],
-      ["Likes", (r) => r.likes ?? "—", "num"], ["Replies", (r) => r.replies ?? "—", "num"], ["Reposts", (r) => r.reposts ?? "—", "num"],
-      ["Content", (r) => r.content || "—", "text"], ["Sampled", (r) => ago(r.sampled_at)]],
-    candidates: [["Handle", (r) => `@${r.handle || "?"}`], ["Followers", (r) => r.follower_count ?? "—", "num"], ["F/F", (r) => num(r.ff_ratio, 2), "num"],
-      ["Fit", (r) => num(r.fit_score, 2), "num"], ["Engages down", (r) => (r.reciprocity_signal ? "yes" : "no")], ["Warm-up", (r) => r.warmup_status || "none"],
-      ["Followed", (r) => (r.followed_at ? ago(r.followed_at) : "—")], ["Back", (r) => (r.followed_back == null ? "—" : r.followed_back ? "yes" : "no")],
-      ["Last seen", (r) => ago(r.last_posted_at)]],
-  }[state.activityTab];
-  const rows = data[state.activityTab] || [];
+  try { data = await api("/api/activity"); } catch (e) { holder.replaceChildren(emptyCard(e.message)); return; }
+  if (state.view !== "activity") return;
+  rows = data[state.activityTab] || [];
   exportBtn.disabled = !rows.length;
   exportBtn.addEventListener("click", () => {
     const a = h("a", { download: `twix-${state.activityTab}-${new Date().toISOString().slice(0, 10)}.csv` });
@@ -571,7 +678,7 @@ async function renderActivity(el) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
-  holder.replaceChildren(rows.length ? table(cols, rows) : emptyCard("No records yet"));
+  draw();
 }
 
 // ---- compose ----
@@ -642,7 +749,7 @@ function renderCompose(el) {
     form("Sourced original", "Drafts in post voice from public material. Numbers must appear verbatim in the excerpt.",
       [["url", "HTTPS source URL", "url"], ["excerpt", "Public excerpt (up to 3500 characters)", "textarea", { maxlength: "3500" }]],
       (v) => act("/api/compose/draft_public", v), "Draft original"),
-    form("Draft from topic", "Uses the local ideation model (llm.local_ideation_model).",
+    form("Draft from topic", "Uses llm.local_ideation_model, or the configured provider when it is null.",
       [["topic", "Topic or seed", "text", { maxlength: "500" }]], (v) => act("/api/compose/draft", v), "Draft"),
     form("Reply help", "Needs content.reply_help_enabled and a fresh discovered post.",
       [["tweet_id", "Post ID", "text", { inputmode: "numeric" }]], (v) => act("/api/compose/reply_help", v), "Draft reply"),
@@ -654,6 +761,7 @@ function renderCompose(el) {
       [["user_id", "User ID", "text", { inputmode: "numeric" }], ["response_kind", "Response", "select", { options: ["like", "reply"] }],
         ["evidence_id", "Evidence post ID", "text", { inputmode: "numeric" }]],
       (v) => act("/api/compose/response", v), "Record"),
+    privateReplyForm(),
     form("Reconcile", "Record whether an uncertain action actually posted, then resume.",
       [["id", "Queue item ID", "text", { inputmode: "numeric" }], ["outcome", "Outcome", "select", { options: ["sent", "unsent"] }],
         ["tweet_id", "Posted ID (sent only, optional)", "text", { inputmode: "numeric" }]],
@@ -661,37 +769,419 @@ function renderCompose(el) {
   ));
 }
 
-// ---- health / config ----
+function privateReplyForm() {
+  const goal = h("input", { class: "input", id: "pr-goal", maxlength: "500", autocomplete: "off" });
+  const excerpt = h("textarea", { class: "input", id: "pr-excerpt", maxlength: "3500", autocomplete: "off" });
+  const hosted = h("input", { type: "checkbox", id: "pr-hosted", class: "switch" });
+  hosted.checked = !!state.overview?.llm?.private_replies_hosted;
+  const out = h("div", { class: "result", hidden: true });
+  const button = h("button", { class: "btn btn-primary" }, "Preview reply");
+  button.addEventListener("click", async () => {
+    out.hidden = true;
+    button.disabled = true;
+    const res = await act("/api/private_reply", { goal: goal.value.trim(), excerpt: excerpt.value.trim(), hosted: hosted.checked }, { quiet: true });
+    button.disabled = false;
+    if (!res) return;
+    const copy = h("button", { class: "btn btn-small" }, "Copy");
+    copy.addEventListener("click", () => navigator.clipboard.writeText(res.text || "").then(() => toast("Copied")));
+    out.replaceChildren(h("div", { class: "result-head" }, chip(res.decision, res.decision === "draft" ? "ok" : "warn"), h("span", { class: "faint" }, `via ${res.provider || "?"}`), res.text ? copy : null),
+      res.text ? h("div", { class: "result-text" }, res.text) : null, h("div", { class: "hint" }, res.rationale));
+    out.hidden = false;
+  });
+  return h("div", { class: "card" }, h("div", { class: "card-title" }, "Private reply"),
+    h("div", { class: "hint" }, "Preview only. The excerpt and reply are never queued, logged or stored. Send the final message yourself."),
+    h("div", { class: "field" }, h("label", { for: "pr-goal" }, "Goal (up to 500 characters)"), goal),
+    h("div", { class: "field" }, h("label", { for: "pr-excerpt" }, "Inbound excerpt (up to 3500 characters)"), excerpt),
+    h("label", { class: "toggle-row", for: "pr-hosted" }, hosted, h("span", {}, "Use the configured provider instead of local Ollama")),
+    button, out);
+}
+
+// ---- health / runs ----
+function jobCard(j) {
+  const kind = j.running ? "accent" : j.exit_code === 0 ? "ok" : j.exit_code == null ? "" : "bad";
+  const label = j.running ? "Running" : j.exit_code == null ? "Idle" : j.exit_code === 0 ? "Done" : `Exit ${j.exit_code}`;
+  const run = h("button", { class: "btn btn-small btn-primary", disabled: j.running }, "Run");
+  run.addEventListener("click", async () => { await act(`/api/jobs/${j.name}`, {}); pollJobs(); });
+  const stop = h("button", { class: "btn btn-small", disabled: !j.running }, "Stop");
+  stop.addEventListener("click", async () => { await act(`/api/jobs/${j.name}/stop`, {}); pollJobs(); });
+  const last = j.output.at(-1);
+  const log = h("details", { open: state.openLogs.has(j.name) },
+    h("summary", {}, `Output (${j.output.length} line${j.output.length === 1 ? "" : "s"})`),
+    h("pre", { class: "log" }, j.output.slice(-80).join("\n")));
+  log.addEventListener("toggle", () => { if (log.open) state.openLogs.add(j.name); else state.openLogs.delete(j.name); });
+  return h("div", { class: "job" },
+    h("div", { class: "job-head" }, h("strong", {}, j.label), chip(label, kind),
+      h("span", { class: "faint" }, j.started_at ? `started ${ago(j.started_at)}${j.finished_at ? ` · finished ${ago(j.finished_at)}` : ""}` : "Not run yet"),
+      h("span", { class: "spacer" }), run, stop),
+    last ? h("div", { class: "job-last", title: last }, last) : null,
+    j.output.length ? log : null);
+}
+
+let jobTimer = null;
+async function pollJobs() {
+  clearTimeout(jobTimer);
+  const holder = $("jobs");
+  if (!holder || state.view !== "health") return;
+  try {
+    const list = await api("/api/jobs");
+    holder.replaceChildren(...list.map(jobCard));
+    holder.querySelectorAll("pre.log").forEach((p) => { p.scrollTop = p.scrollHeight; });
+    if (list.some((j) => j.running)) jobTimer = setTimeout(pollJobs, 2000);
+  } catch (e) {
+    holder.replaceChildren(h("div", { class: "empty" }, e.message));
+  }
+}
+
+function burnerForm() {
+  const user = h("input", { class: "input", id: "burner-user", autocomplete: "off", placeholder: "handle without @" });
+  const auth = h("input", { class: "input", id: "burner-auth", type: "password", autocomplete: "off" });
+  const ct0 = h("input", { class: "input", id: "burner-ct0", type: "password", autocomplete: "off" });
+  const button = h("button", { class: "btn btn-primary" }, "Save session");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    const res = await act("/api/burner", { username: user.value.trim(), auth_token: auth.value, ct0: ct0.value });
+    button.disabled = false;
+    auth.value = ""; ct0.value = "";  // never keep cookie values on screen
+    if (res) user.value = "";
+  });
+  return h("div", { class: "card" }, h("div", { class: "card-title" }, "Discovery session"),
+    h("div", { class: "hint" }, "Burner (read-only) account. In its browser profile open x.com, then DevTools → Application → Cookies → https://x.com. Saving the same handle replaces its session. Values are stored in data/accounts.db and never shown again."),
+    h("div", { class: "field" }, h("label", { for: "burner-user" }, "Burner handle"), user),
+    h("div", { class: "grid grid-2 tight" },
+      h("div", { class: "field" }, h("label", { for: "burner-auth" }, "auth_token"), auth),
+      h("div", { class: "field" }, h("label", { for: "burner-ct0" }, "ct0"), ct0)),
+    button);
+}
+
 async function renderHealth(el) {
-  const run = h("button", { class: "btn btn-primary" }, "Run checks");
-  const box = h("div", { class: "card" }, h("div", { class: "empty" }, "Probes contact the gateway, Ollama and the burner pool. Run them on demand."));
+  const run = h("button", { class: "btn btn-small btn-primary" }, "Run checks");
+  const box = h("div", {}, h("div", { class: "empty" }, "Probes contact 9Router, Ollama and the burner pool. Run them on demand."));
+  const title = h("span", { class: "subtle" });
   run.addEventListener("click", async () => {
     run.disabled = true;
     box.replaceChildren(h("div", { class: "empty" }, "Checking…"));
     try {
       const results = await api("/api/health");
       const failing = results.filter((r) => r.ok === false).length;
-      box.replaceChildren(h("div", { class: "card-title" }, failing ? `${failing} failing` : "All checks pass", h("span", { class: "faint" }, new Date().toLocaleTimeString())),
-        h("div", { class: "list" }, results.map((r) =>
-          h("div", { class: "list-row" }, h("span", { class: `dot ${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}`, "aria-label": r.ok === true ? "OK" : r.ok === false ? "Failing" : "Info" }),
-            h("strong", {}, r.name), h("span", { class: "qitem-id" }, r.detail)))));
+      title.textContent = `${failing ? `${failing} failing` : "All passing"} · ${new Date().toLocaleTimeString()}`;
+      box.replaceChildren(h("div", {}, results.map((r) =>
+        h("div", { class: "probe" }, h("span", { class: `dot ${r.ok === true ? "ok" : r.ok === false ? "bad" : ""}`, role: "img", "aria-label": r.ok === true ? "OK" : r.ok === false ? "Failing" : "Info" }),
+          h("strong", {}, r.name), h("span", {}, r.detail)))));
     } catch (e) {
       box.replaceChildren(h("div", { class: "empty" }, e.message));
     }
     run.disabled = false;
   });
   el.classList.add("stack");
-  el.append(h("div", { class: "actions" }, run), box);
+  el.append(
+    h("div", { class: "card" }, h("div", { class: "card-title" }, h("span", {}, "Health probes"), h("span", { class: "row-end" }, title, run)), box),
+    h("div", { class: "grid grid-2" },
+      h("div", { class: "card" }, h("div", { class: "card-title" }, "Run now"),
+        h("div", { class: "hint" }, "One-shot worker and auditor runs with the saved settings. Neither posts to X; approved items still wait for the scheduler."),
+        h("div", { id: "jobs", class: "jobs" }, h("div", { class: "empty" }, "Loading…"))),
+      burnerForm()));
+  pollJobs();
 }
 
-async function renderConfig(el) {
-  try {
-    const cfg = await api("/api/config");
-    el.append(h("div", { class: "hint" }, "Edit config/settings.yaml and restart the services to change these. Secrets live in .env and never appear here."),
-      h("div", { class: "table-wrap" }, h("pre", { class: "config" }, JSON.stringify(cfg, null, 2))));
-  } catch (e) {
-    el.append(emptyCard(e.message));
+// ---- settings: section list on the left, inset grouped rows on the right ----
+const fmtSetting = (v) => (v === null || v === undefined ? "not set" : Array.isArray(v) ? (v.length ? v.join(", ") : "none") : typeof v === "boolean" ? (v ? "On" : "Off") : String(v));
+let setSeq = 0;
+
+function tokenInput(id, values, handles, onChange) {
+  const items = [...(values || [])];
+  const input = h("input", { id, placeholder: handles ? "Add a handle and press Enter" : "Add a query and press Enter", autocomplete: "off" });
+  const box = h("div", { class: "tokens" });
+  const clean = (v) => (handles ? v.trim().replace(/^@/, "") : v.trim());
+  const draw = () => box.replaceChildren(...items.map((t, i) => h("span", { class: "token" }, handles ? `@${t}` : t,
+    h("button", { type: "button", "aria-label": `Remove ${t}`, onclick: () => { items.splice(i, 1); draw(); onChange(); input.focus(); } }, "×"))), input);
+  input.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || (handles && e.key === ",")) && clean(input.value)) {
+      e.preventDefault();
+      if (!items.includes(clean(input.value))) items.push(clean(input.value));
+      input.value = "";
+      draw(); onChange(); input.focus();
+    } else if (e.key === "Backspace" && !input.value && items.length) {
+      items.pop(); draw(); onChange(); input.focus();
+    }
+  });
+  input.addEventListener("input", onChange);
+  box.addEventListener("click", (e) => { if (e.target === box) input.focus(); });
+  draw();
+  return [box, () => [...items, ...(clean(input.value) ? [clean(input.value)] : [])], id];
+}
+
+// Returns [element, read(), focusable id, wide?]
+function settingControl(f, onChange) {
+  const id = `set-${++setSeq}`;
+  const v = f.value;
+  const watch = (el) => { el.addEventListener("input", onChange); el.addEventListener("change", onChange); return el; };
+  const toNum = (x) => (x.trim() === "" ? null : Number(x));
+  const numAttrs = { type: "number", step: f.kind === "float" || f.kind === "float_pair" ? "any" : "1", min: f.bounds?.[0], max: f.bounds?.[1], class: "input num-input" };
+  if (f.kind === "bool") {
+    const i = watch(h("input", { type: "checkbox", class: "switch", id, role: "switch" }));
+    i.checked = !!v;
+    return [i, () => i.checked, id];
   }
+  if (f.kind === "choice") {
+    const i = watch(h("select", { class: "select input", id }, f.bounds.map((o) => h("option", { value: o }, o))));
+    i.value = v;
+    return [i, () => i.value, id];
+  }
+  if (f.kind === "int" || f.kind === "float") {
+    const i = watch(h("input", { ...numAttrs, id, value: v ?? "" }));
+    return [i, () => toNum(i.value), id];
+  }
+  if (["int_pair", "float_pair", "ratio"].includes(f.kind)) {
+    const a = watch(h("input", { ...numAttrs, id, value: v?.[0] ?? "", "aria-label": `${f.label}, first value` }));
+    const b = watch(h("input", { ...numAttrs, value: v?.[1] ?? "", "aria-label": `${f.label}, second value` }));
+    return [h("span", { class: "pair" }, a, h("span", { class: "faint" }, f.kind === "ratio" ? ":" : "–"), b), () => [toNum(a.value), toNum(b.value)], id];
+  }
+  if (f.kind === "terms" || f.kind === "handles") return [...tokenInput(id, v, f.kind === "handles", onChange), true];
+  const i = watch(h("input", { class: "input", id, value: v ?? "", placeholder: f.kind.endsWith("?") ? "Not set" : "", autocomplete: "off", spellcheck: "false" }));
+  return [i, () => (f.kind.endsWith("?") && !i.value.trim() ? null : i.value.trim()), id];
+}
+
+async function resetSettings(paths) {
+  if (state.draftDirty && !confirm("Reset and discard your other unsaved changes?")) return;
+  if (await act("/api/settings", { reset: paths })) { state.draftDirty = false; render(); }
+}
+
+function settingRow(f, readers, onChange) {
+  const [control, read, id, wide] = settingControl(f, onChange);
+  readers.push([f, read]);
+  const reset = f.overridden ? h("button", { class: "linkbtn", onclick: () => resetSettings([f.path]) }, "Reset") : null;
+  const help = [f.help, f.overridden ? `Default ${fmtSetting(f.default)}` : null].filter(Boolean).join(" · ");
+  return h("div", { class: `srow ${wide ? "wide" : ""}`, "data-search": `${f.label} ${f.help || ""} ${f.path}`.toLowerCase() },
+    h("div", { class: "srow-label" }, f.overridden ? h("span", { class: "custom-dot", title: "Changed from the default" }) : null, h("label", { for: id }, f.label)),
+    help || reset ? h("div", { class: "srow-help" }, help, reset ? " · " : null, reset) : null,
+    h("div", { class: "srow-control" }, control));
+}
+
+function budgetMatrix(fields, readers, onChange) {
+  const byMode = { active: {}, away: {} };
+  for (const f of fields) { const [, mode, key] = f.path.split("."); byMode[mode][key] = f; }
+  const grid = h("div", { class: "matrix" }, h("div", { class: "mh" }, "Ceiling"), h("div", { class: "mh mc" }, "Active"), h("div", { class: "mh mc" }, "Away"));
+  for (const [key, af] of Object.entries(byMode.active)) {
+    const pair = [af, byMode.away[key]].filter(Boolean);
+    const custom = pair.filter((f) => f.overridden);
+    grid.append(h("div", {}, h("div", {},
+      h("div", { class: "srow-label" }, custom.length ? h("span", { class: "custom-dot", title: "Changed from the default" }) : null, af.label),
+      h("div", { class: "srow-help" }, af.help || "", custom.length ? h("span", {}, af.help ? " · " : "", h("button", { class: "linkbtn", onclick: () => resetSettings(custom.map((f) => f.path)) }, "Reset")) : null))));
+    for (const f of pair) {
+      const [control, read] = settingControl(f, onChange);
+      readers.push([f, read]);
+      control.querySelectorAll?.("input").forEach((i) => i.setAttribute("aria-label", `${af.label}, ${f.path.split(".")[1]}`));
+      if (control.tagName === "INPUT") control.setAttribute("aria-label", `${af.label}, ${f.path.split(".")[1]}`);
+      grid.append(h("div", { class: "mc" }, control));
+    }
+  }
+  return h("div", { class: "group" }, grid);
+}
+
+async function renderSettings(el) {
+  let data;
+  try { data = await api("/api/settings"); } catch (e) { return el.append(emptyCard(e.message)); }
+  if (state.view !== "settings") return;
+  const readers = [];
+  const sections = [...data.groups.map((g) => ({ ...g, locked: false })),
+    { name: "Safety", description: "Switches that change only in config/settings.yaml, on an explicit decision. Secrets live in .env and never appear here.", fields: [], locked: true }];
+  if (!sections.some((g) => g.name === state.settingsSection)) state.settingsSection = sections[0].name;
+
+  const counter = h("span", { class: "dirty" });
+  const save = h("button", { class: "btn btn-primary btn-small" }, "Save");
+  const discard = h("button", { class: "btn btn-small" }, "Discard");
+  const bar = h("div", { class: "savebar", hidden: true }, counter, h("span", { class: "faint" }, `→ ${data.file}`), discard, save);
+  const changes = () => Object.fromEntries(readers.filter(([f, read]) => JSON.stringify(read()) !== JSON.stringify(f.value)).map(([f, read]) => [f.path, read()]));
+  const navItems = {};
+  const update = () => {
+    const ch = changes();
+    const n = Object.keys(ch).length;
+    state.draftDirty = n > 0;
+    bar.hidden = !n;
+    counter.textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
+    for (const g of sections) navItems[g.name].dot.hidden = !g.fields.some((f) => f.path in ch);
+  };
+  save.addEventListener("click", async () => { if (await act("/api/settings", { set: changes() })) { state.draftDirty = false; render(); } });
+  discard.addEventListener("click", () => { state.draftDirty = false; render(); });
+
+  const blocks = sections.map((g) => {
+    let body;
+    if (g.locked) {
+      body = h("div", { class: "group" }, data.locked.map((l) => h("div", { class: "srow", "data-search": `${l.path} ${l.note}`.toLowerCase() },
+        h("div", { class: "srow-label" }, h("span", { class: "mono" }, l.path)), h("div", { class: "srow-help" }, l.note),
+        h("div", { class: "srow-control" }, h("span", { class: "locked-val" }, fmtSetting(l.value)), chip("Locked")))));
+    } else if (g.name === "Budgets") {
+      body = budgetMatrix(g.fields, readers, update);
+    } else {
+      body = h("div", { class: "group" }, g.fields.map((f) => settingRow(f, readers, update)));
+    }
+    return h("section", { class: "sec-block", "data-name": g.name, "data-search": `${g.name} ${g.fields.map((f) => f.label).join(" ")}`.toLowerCase() },
+      h("h2", { class: "sec-title" }, g.name), h("p", { class: "sec-desc" }, g.description), body);
+  });
+
+  const applyFilter = () => {
+    const q = state.settingsQuery?.trim().toLowerCase() || "";
+    for (const b of blocks) {
+      if (!q) { b.hidden = b.dataset.name !== state.settingsSection; b.querySelectorAll(".srow").forEach((r) => { r.hidden = false; }); continue; }
+      let any = b.dataset.search.includes(q) && b.dataset.name === "Budgets";
+      b.querySelectorAll(".srow").forEach((r) => { r.hidden = !r.dataset.search.includes(q); any ||= !r.hidden; });
+      b.hidden = !any;
+    }
+    for (const [name, item] of Object.entries(navItems)) item.el.classList.toggle("active", !q && name === state.settingsSection);
+  };
+
+  const nav = h("div", { class: "card sec-nav" },
+    searchBox("Search settings", state.settingsQuery || "", (v) => { state.settingsQuery = v; applyFilter(); }),
+    sections.map((g) => {
+      const dot = h("span", { class: "dirty-dot", hidden: true, title: "Unsaved changes" });
+      const custom = g.locked ? null : g.fields.filter((f) => f.overridden).length;
+      const item = h("button", { class: "sec-item" }, g.name, dot, custom ? h("span", { class: "sec-count", title: "Changed from defaults" }, `${custom} custom`) : null);
+      item.addEventListener("click", () => { state.settingsSection = g.name; state.settingsQuery = ""; nav.querySelector("input").value = ""; applyFilter(); window.scrollTo({ top: 0 }); });
+      navItems[g.name] = { el: item, dot };
+      return item;
+    }));
+  el.append(h("div", { class: "settings" }, nav, h("div", {}, blocks)), bar);
+  applyFilter();
+}
+
+// ---- ask: plain-words commands ----
+const PLAN_KIND = { PROPOSED: "accent", RUNNING: "warn", DONE: "ok", PARTIAL: "warn", FAILED: "bad", INTERRUPTED: "bad",
+  REFUSED: "bad", CLARIFY: "accent", CANCELLED: "", EXPIRED: "" };
+const RISK = { read: ["read-only", "ok"], change: ["change", "accent"], high: ["high impact", "bad"] };
+const ASK_EXAMPLES = ["What's the status?", "Show the open queue", "Hold everything older than an hour",
+  "Queue a post about prefix caching for 9am tomorrow", "Switch to away mode"];
+
+// Plans that ended badly raise a toast once, and a desktop alert when alerts are on.
+function alertPlans(plans) {
+  const bad = plans.filter((p) => ["FAILED", "PARTIAL", "INTERRUPTED"].includes(p.status));
+  const first = state.askBad === null;
+  state.askBad ??= new Set();
+  for (const p of bad) {
+    if (state.askBad.has(p.id)) continue;
+    state.askBad.add(p.id);
+    if (first) continue;
+    const text = `Plan #${p.id} ${p.status.toLowerCase()}. Check each step before retrying.`;
+    toast(text, "bad");
+    if (state.alerts && "Notification" in window && Notification.permission === "granted") new Notification("TwiX assistant", { body: text, tag: `plan-${p.id}` });
+  }
+}
+
+async function loadAsk() {
+  try {
+    state.ask = await api("/api/assistant");
+    alertPlans(state.ask.plans);
+  } catch (e) {
+    state.ask = state.ask || { enabled: false, plans: [], error: e.message };
+    state.ask.error = e.message;
+  }
+}
+
+async function askRun(path, body, busyText, btn) {
+  if (state.busy) return null;
+  state.busy = true;
+  document.body.classList.add("busy");
+  const label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = busyText; }
+  try {
+    return await api(path, body);
+  } catch (e) {
+    toast(e.message, "bad");
+    return null;
+  } finally {
+    state.busy = false;
+    document.body.classList.remove("busy");
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    await loadAsk();
+    if (state.view === "ask") render();
+    refresh();
+  }
+}
+
+function planSteps(p) {
+  if (!p.steps.length) return null;
+  return h("ol", { class: "plan-steps" }, p.steps.map((st, i) => {
+    const res = p.results[i];
+    const [riskText, riskKind] = RISK[st.risk] || [st.risk, ""];
+    const args = Object.entries(st.args).map(([k, v]) => `${k}: ${v}`).join(" · ");
+    return h("li", { class: `plan-step ${res ? (res.ok ? "done" : "failed") : ""}` },
+      h("div", { class: "plan-step-head" }, h("strong", { class: "mono" }, st.command), chip(riskText, riskKind),
+        res ? chip(res.ok ? "done" : "failed", res.ok ? "ok" : "bad") : null),
+      args ? h("div", { class: "plan-args" }, args) : null,
+      st.why ? h("div", { class: "faint" }, st.why) : null,
+      res ? h("pre", { class: "plan-result" }, res.message) : null);
+  }));
+}
+
+function planAlerts(p) {
+  if (!p.alerts.length) return null;
+  return h("div", { class: "notices" }, p.alerts.map((a) =>
+    h("div", { class: `notice ${a.level === "danger" ? "danger" : ""}`, role: a.level === "danger" ? "alert" : null }, a.text)));
+}
+
+function planCard(p, current) {
+  const high = p.steps.some((st) => st.risk === "high") || p.alerts.some((a) => a.level === "danger");
+  const confirmBtn = h("button", { class: `btn ${high ? "btn-danger-solid" : "btn-primary"}`, onclick: (e) => {
+    if (high && !confirm(`Plan #${p.id} includes high-impact steps:\n\n${p.alerts.map((a) => "• " + a.text).join("\n")}\n\nRun it?`)) return;
+    askRun(`/api/assistant/${p.id}/confirm`, {}, "Running…", e.currentTarget).then((r) => {
+      if (r) toast(r.status === "DONE" ? `Plan #${p.id} done` : `Plan #${p.id} ${r.status.toLowerCase()}`, r.status === "DONE" ? "ok" : "bad");
+    });
+  } }, high ? "Run anyway" : "Confirm and run");
+  const cancelBtn = h("button", { class: "btn", onclick: (e) => askRun(`/api/assistant/${p.id}/cancel`, {}, "Cancelling…", e.currentTarget) }, "Cancel");
+  return h("div", { class: `card plan ${current ? "plan-current" : ""}` },
+    h("div", { class: "card-title" }, h("span", {}, `Plan #${p.id}`),
+      h("span", { class: "row-end" }, p.needs_confirm ? h("span", { class: "faint" }, `expires ${ago(p.expires_at)}`) : h("span", { class: "faint" }, ago(p.created_at)),
+        chip(p.status.toLowerCase(), PLAN_KIND[p.status] || ""))),
+    h("div", { class: "plan-request" }, p.request),
+    p.reply ? h("div", { class: `plan-reply ${p.status === "CLARIFY" ? "clarify" : ""}` }, p.reply) : null,
+    planAlerts(p),
+    planSteps(p),
+    p.needs_confirm ? h("div", { class: "actions" }, confirmBtn, cancelBtn,
+      h("span", { class: "hint" }, "Runs once, through the same handlers as the buttons and Telegram commands.")) : null,
+    p.model ? h("div", { class: "faint plan-model" }, `${p.source} · ${p.model}`) : null);
+}
+
+function renderAsk(el) {
+  if (!state.ask) {
+    el.append(emptyCard("Loading…"));
+    loadAsk().then(() => state.view === "ask" && render());
+    return;
+  }
+  const { enabled, plans, error } = state.ask;
+  const input = h("textarea", { class: "editor ask-input", maxlength: "1000", rows: "3", id: "ask-input",
+    placeholder: "e.g. hold every reply older than an hour, then show me the queue", disabled: !enabled,
+    oninput: (e) => { state.askText = e.target.value; } });
+  input.value = state.askText;
+  const go = h("button", { class: "btn btn-primary", disabled: !enabled }, "Plan it", h("span", { class: "kbd" }, "⌘↵"));
+  const submit = () => {
+    const text = input.value.trim();
+    if (!text) return input.focus();
+    askRun("/api/assistant", { request: text }, "Planning…", go).then((p) => {
+      if (!p) return;
+      state.askText = "";
+      if (["FAILED", "REFUSED"].includes(p.status)) toast(`Plan #${p.id} ${p.status.toLowerCase()}. Nothing ran.`, "bad");
+      else if (p.status === "DONE") toast(`Answered (#${p.id})`);
+    });
+  };
+  go.addEventListener("click", submit);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
+  const pending = plans.filter((p) => p.needs_confirm);
+  const rest = plans.filter((p) => !p.needs_confirm);
+  el.classList.add("stack");
+  el.append(...[
+    h("div", { class: "card ask" },
+      h("div", { class: "card-title" }, "What should TwiX do?", chip(enabled ? "assistant on" : "assistant off", enabled ? "ok" : "")),
+      !enabled ? h("div", { class: "notices" }, h("div", { class: "notice" }, "The assistant is off. Turn it on in Settings → Assistant.")) : null,
+      error ? h("div", { class: "notices" }, h("div", { class: "notice danger" }, `Could not load plans: ${error}`)) : null,
+      input,
+      h("div", { class: "ask-examples" }, ASK_EXAMPLES.map((t) => h("button", { class: "chip ask-chip", disabled: !enabled,
+        onclick: () => { state.askText = t; input.value = t; input.focus(); } }, t))),
+      h("div", { class: "actions" }, go,
+        h("span", { class: "hint" }, "Read-only questions answer at once. Anything that changes the queue or system waits for your confirm."))),
+    ...pending.map((p, i) => planCard(p, i === 0)),
+    rest.length ? h("div", { class: "section-label" }, "History") : null,
+    ...rest.map((p) => planCard(p, false)),
+    !plans.length ? emptyCard("No requests yet. Plans and their results are kept here.") : null,
+  ].filter(Boolean));
 }
 
 // ---- loop ----
@@ -701,7 +1191,9 @@ function render() {
   $("view-sub").textContent = v.sub;
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
   const el = $("view");
-  el.className = "view";
+  // Animate the entrance only when the view changes, not on the 10 s refresh.
+  el.className = state.renderedView === state.view ? "view" : "view enter";
+  state.renderedView = state.view;
   el.replaceChildren();
   hideTip();
   if (state.authFailed) {
@@ -736,7 +1228,8 @@ async function refresh(force = false) {
     setConn(true, `Updated ${new Date().toLocaleTimeString()}`);
     // Don't redraw under the operator's cursor while they are typing or mid-edit.
     const typing = ["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement?.tagName);
-    if (force || state.view === "overview" || (state.view === "review" && !typing && !state.draftDirty)) render();
+    if (state.view === "ask" && !typing && !state.busy) await loadAsk();
+    if (force || state.view === "overview" || ((state.view === "review" || state.view === "ask") && !typing && !state.draftDirty)) render();
   } catch (e) {
     if (seq !== refreshSeq) return;
     setConn(false, state.authFailed ? "Token rejected" : `Offline · ${e.message}`);

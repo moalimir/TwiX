@@ -45,10 +45,17 @@ llm:
   provider: gateway       # auto/ollama = local Ollama. openrouter and gateway are explicit hosted providers.
   hosted_public_prompts: true   # required for openrouter/gateway; use only with public sources and shareable voice samples
   gateway_url: "http://127.0.0.1:20128/v1"  # local 9Router, routed to the Codex subscription; auth via LLM_GATEWAY_API_KEY
-  model: "cx/gpt-5.6-luna"  # ollama model name, openrouter model id, or gateway model id
-  local_ideation_model: "llama3.1"  # local seed model when discovery uses OpenRouter
+  model: "cx/gpt-6-luna"  # ollama model name, openrouter model id, or gateway model id
+  gateway_tasks:          # gateway only: model and reasoning effort (low/medium/high) per kind of work
+    draft: {effort: high}                           # writing quality matters most here
+    screen: {effort: medium}                        # injection and grounding screen
+    critic: {effort: medium}                        # model omitted so critic_model still applies
+    response: {model: "cx/gpt-6.1-terra", effort: medium}  # hard judgment: respond, stay silent, or ask
+    assistant: {effort: medium}                     # plain-words operator commands
+  local_ideation_model: null  # local Ollama model for operator seeds with a hosted provider; null sends seeds to the hosted provider too
   embedding_model: "nomic-embed-text"  # local Ollama model, including when drafting uses OpenRouter
   critic_model: null      # optional separate model on the configured chat provider
+  private_replies_hosted: false  # private reply previews use the configured hosted provider instead of local Ollama
   max_candidates: 3       # drafts generated per post
   min_post_score: 0.35    # skip drafting posts scoring below this
 
@@ -88,6 +95,11 @@ content:                           # Telegram-submitted / scheduled originals
   evergreen_interval_minutes: 120  # minimum spacing between evergreen originals
   auto_warmup_likes: false         # optional discovery proposals, one per eligible candidate
   tier1_live_enabled: false       # Tier 1 works in dry-run and needs separate live opt-in
+
+assistant:                         # plain-words operator commands (dashboard Ask, Telegram /ask)
+  enabled: true                    # read-only steps run at once; every other step waits for a confirm
+  confirm_minutes: 10              # unconfirmed plans expire
+  max_steps: 8                     # longer plans are refused, not trimmed
 
 telegram:
   morning_digest: false

@@ -1,9 +1,11 @@
 """twix-dashboard: local desktop control surface beside the Telegram bot.
 
 Same powers as the bot: review, controls, content and media submission, warm-up
-responses, reconciliation, health. It writes queue and state rows through the
-operator's own functions and never invokes the executor; the scheduler stays the
-only dispatcher.
+responses, reconciliation, health. It also covers the routine CLI steps: settings
+(written to config/settings.local.yaml), private reply previews, the discovery
+session, and one-shot discovery or audit runs. It writes queue and state rows
+through the operator's own functions and never invokes the executor; the
+scheduler stays the only dispatcher.
 
 Run:  python -m services.dashboard.main [--port 8787] [--open] [--new-token]
 
@@ -14,6 +16,7 @@ header that guards against DNS rebinding.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -34,21 +37,24 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qs, urlsplit
 
 from services.auditor import learn
+from services.common import config
 from services.common.config import ROOT, settings
 from services.common.db import DB_PATH, audit_healthy, connect
-from services.intelligence import gate, grounding
-from services.operator import bot, health, media, queue_ops, review, scheduler, stats
+from services.dashboard import editable, jobs
+from services.intelligence import gate, grounding, llm, response
+from services.operator import assistant, bot, health, media, queue_ops, review, scheduler, stats
 from services.operator.executor import live_enabled
 from services.operator.queue_ops import parse_queue_time
 from services.operator.scheduler import LEDGER_FMT
 from services.operator.timing import effective_mode
+from services.worker import ingest
 from services.worker.ingest import target_follower_band
 
 log = logging.getLogger("twix.dashboard")
 STATIC = Path(__file__).with_name("static")
 TOKEN_FILE = ROOT / "data" / "dashboard_token"
 FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-         "/app.js": ("app.js", "text/javascript")}
+         "/app.js": ("app.js", "text/javascript"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 CSP = ("default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; style-src 'self'; "
        "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 MAX_BODY = 16_384
@@ -58,6 +64,9 @@ IMAGE_TYPES = {".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", "
 QUEUE_ITEM = re.compile(r"^/api/queue/(\d{1,18})$")
 QUEUE_MEDIA = re.compile(r"^/api/queue/(\d{1,18})/media/(\d{1,2})$")
 QUEUE_ACTION = re.compile(r"^/api/queue/(\d{1,18})/(approve|hold|drop|edit)$")
+JOB = re.compile(r"^/api/jobs/([a-z_]{1,20})(/stop)?$")
+PLAN_ACTION = re.compile(r"^/api/assistant/(\d{1,18})/(confirm|cancel)$")
+COOKIE = re.compile(r"^[A-Za-z0-9%]{16,512}$")
 OPEN = review.OPEN
 APPROVED = ("APPROVED", "EXECUTING", "EXECUTION_UNKNOWN", "DRY_RUN", "EXECUTED", "FAILED")
 draft_lock = threading.Lock()
@@ -117,6 +126,8 @@ def overview(con, cfg: dict, now: datetime) -> dict:
         notices.append("discovery.primary_handle is unset, so reply targets use the absolute follower band.")
     if not cfg.get("discovery", {}).get("list_id"):
         notices.append("discovery.list_id is unset, so discovery uses search terms only.")
+    if overlap := health.identity_overlap(cfg):
+        notices.append(overlap)
     return {
         "now": now.isoformat(),
         "mode": mode,
@@ -150,7 +161,8 @@ def overview(con, cfg: dict, now: datetime) -> dict:
                                "ORDER BY id DESC LIMIT 5"),
         "notices": notices,
         "stats": stats.compute(con, now),
-        "llm": {k: cfg.get("llm", {}).get(k) for k in ("provider", "model", "embedding_model")},
+        "llm": {k: cfg.get("llm", {}).get(k) for k in ("provider", "model", "embedding_model",
+                                                         "private_replies_hosted")},
     }
 
 
@@ -201,16 +213,27 @@ def queue_media(con, qid: int, index: int) -> Raw:
     return Raw(path.read_bytes(), IMAGE_TYPES.get(path.suffix, "application/octet-stream"))
 
 
+def _replies(rows: list[dict]) -> list[dict]:
+    for row in rows:
+        try:
+            row["top_replies"] = json.loads(row["top_replies"]) if row.get("top_replies") else []
+        except (ValueError, TypeError):
+            row["top_replies"] = []
+    return rows
+
+
 def activity(con) -> dict:
     return {
-        "decided": _rows(con, """SELECT id, action_type, status, source, content, target_tweet_id, target_user_id,
-                                 executed_tweet_id, created_at FROM action_queue
+        "decided": _rows(con, """SELECT id, action_type, status, source, autonomy_tier, content, target_tweet_id,
+                                 target_user_id, executed_tweet_id, strategy, critic_score, algo_score, linter_flags,
+                                 injection_flag, scheduled_for, expires_at, created_at FROM action_queue
                                  WHERE status NOT IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')
                                  ORDER BY id DESC LIMIT 60"""),
         "ledger": _rows(con, "SELECT * FROM execution_ledger ORDER BY id DESC LIMIT 60"),
         "audit": _rows(con, "SELECT id, kind, tweet_id, result, sampled_at FROM audit_log ORDER BY id DESC LIMIT 80"),
-        "discovered": _rows(con, """SELECT tweet_id, author_handle, author_follower_count, text, velocity, posted_at,
-                                    ingested_at FROM discovered_posts ORDER BY ingested_at DESC LIMIT 60"""),
+        "discovered": _replies(_rows(con, """SELECT tweet_id, author_handle, author_follower_count, author_bio, text,
+                                             velocity, posted_at, ingested_at, top_replies FROM discovered_posts
+                                             ORDER BY ingested_at DESC LIMIT 100""")),
         "outcomes": _rows(con, """SELECT o.executed_tweet_id, COALESCE(o.action_type, q.action_type) AS action_type,
                                   o.sample_stage, o.likes, o.replies, o.reposts, o.profile_visits, o.sampled_at,
                                   q.content FROM outcomes o
@@ -493,9 +516,119 @@ def compose(con, cfg: dict, kind: str, body: dict) -> dict:
     return {"message": f"Queued draft #{qid} for review", "id": qid}
 
 
+def settings_view() -> dict:
+    path = config.LOCAL_PATH
+    return {**editable.describe(settings(), config.base_settings(), config.local_overrides()),
+            "file": str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)}
+
+
+def save_settings(body: dict) -> dict:
+    updates, resets = body.get("set", {}), body.get("reset", [])
+    if not isinstance(updates, dict) or not isinstance(resets, list) or not all(isinstance(r, str) for r in resets):
+        raise ApiError(400, "Send {set: {path: value}, reset: [path]}")
+    unknown = [path for path in [*updates, *resets] if path not in editable.SPEC]
+    if unknown:
+        raise ApiError(400, f"Not editable from the dashboard: {', '.join(unknown[:3])}")
+    data, errors = config.local_overrides(), []
+    for path, value in updates.items():
+        try:
+            editable.put(data, path, editable.clean(path, value))
+        except ValueError as exc:
+            errors.append(f"{editable.LABELS[path]} {exc}")
+    if errors:
+        raise ApiError(400, "; ".join(errors[:4]))
+    for path in resets:
+        editable.drop(data, path)
+    config.save_overrides(data)
+    log.info("dashboard settings saved (%d set, %d reset)", len(updates), len(resets))
+    return {"message": "Saved. Dashboard jobs use it now; restart the worker, operator and auditor to apply."}
+
+
+def private_reply(cfg: dict, body: dict) -> dict:
+    """Preview only: the excerpt and the reply never reach the queue, logs, or disk."""
+    goal = _text(body, "goal", response.MAX_GOAL)
+    excerpt = _text(body, "excerpt", response.MAX_EXCERPT)
+    if not isinstance(body.get("hosted"), bool):
+        raise ApiError(400, "'hosted' must be true or false")
+    cfg = response.private_config(cfg, body["hosted"])
+    if not draft_lock.acquire(blocking=False):
+        raise ApiError(429, "Another draft is still running")
+    try:
+        result = response.draft(goal, {"parent": excerpt}, cfg)
+    finally:
+        draft_lock.release()
+    if result is None:
+        raise ApiError(422, "No valid response. Check the model on the Health page.")
+    return {"decision": result.decision, "text": result.text, "rationale": result.rationale,
+            "provider": llm.resolve_provider(cfg)}
+
+
+def save_burner(body: dict) -> dict:
+    """Store a discovery (read-only) session, like scripts/add_account.py. Values are never echoed or logged."""
+    try:
+        username = editable.handle(body.get("username"))
+    except ValueError:
+        raise ApiError(400, "Enter the burner's X handle") from None
+    values = [body.get("auth_token"), body.get("ct0")]
+    if not all(isinstance(v, str) and COOKIE.match(v.strip()) for v in values):
+        raise ApiError(400, "Paste the auth_token and ct0 cookie values")
+    from twscrape import API
+
+    cookies = f"auth_token={values[0].strip()}; ct0={values[1].strip()}"
+    ingest.ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
+    asyncio.run(API(str(ingest.ACCOUNTS_DB)).pool.add_account_cookies(username, cookies))
+    os.chmod(ingest.ACCOUNTS_DB, 0o600)
+    log.info("dashboard discovery session updated")
+    return {"message": f"Saved the discovery session for @{username}. Run a discovery cycle to test it."}
+
+
+def ask(con, cfg: dict, body: dict) -> dict:
+    request = body.get("request")
+    if not draft_lock.acquire(blocking=False):  # one model call at a time, like drafts
+        raise ApiError(429, "Another model call is still running")
+    try:
+        return assistant.propose(con, cfg, request, "dashboard")
+    except assistant.InputError as exc:
+        raise ApiError(403 if "assistant.enabled" in str(exc) else 400, str(exc)) from None
+    finally:
+        draft_lock.release()
+
+
+def plan_action(con, cfg: dict, plan_id: int, action: str) -> dict:
+    try:
+        if action == "cancel":
+            return assistant.cancel(con, plan_id)
+        drafts = any(s["command"] == "draft" for s in assistant.view(con, plan_id)["steps"])
+        if drafts and not draft_lock.acquire(blocking=False):
+            raise ApiError(429, "Another model call is still running")
+        try:
+            return assistant.confirm(con, cfg, plan_id)
+        finally:
+            if drafts:
+                draft_lock.release()
+    except assistant.Conflict as exc:
+        raise ApiError(409, str(exc)) from None
+
+
+def job(name: str, stop: bool) -> dict:
+    if name not in jobs.COMMANDS:
+        raise ApiError(404, "Unknown job")
+    if stop:
+        if not jobs.stop(name):
+            raise ApiError(409, "That job is not running")
+        return {"message": "Stopping"}
+    try:
+        jobs.start(name)
+    except RuntimeError as exc:
+        raise ApiError(409, str(exc)) from None
+    log.info("dashboard job %s started", name)
+    return {"message": f"Started: {jobs.COMMANDS[name][0]}"}
+
+
 # ---- HTTP --------------------------------------------------------------------
 
-def route(con, cfg: dict, method: str, url: str, body: dict):
+def route(con, server, method: str, url: str, body: dict):
+    cfg = server.cfg
     now = datetime.now(timezone.utc)
     parts = urlsplit(url)
     path, query = parts.path, parse_qs(parts.query)
@@ -514,8 +647,12 @@ def route(con, cfg: dict, method: str, url: str, body: dict):
             return reports(con, cfg, now)
         if path == "/api/health":
             return health.check(con, cfg, now)
-        if path == "/api/config":
-            return cfg
+        if path == "/api/settings":
+            return settings_view()
+        if path == "/api/jobs":
+            return jobs.all_status()
+        if path == "/api/assistant":
+            return {"enabled": cfg.get("assistant", {}).get("enabled") is True, "plans": assistant.recent(con)}
     elif method == "POST":
         if m := QUEUE_ACTION.match(path):
             return queue_action(con, int(m[1]), m[2], body)
@@ -523,6 +660,20 @@ def route(con, cfg: dict, method: str, url: str, body: dict):
             return control(con, cfg, path.removeprefix("/api/control/"), body)
         if path.startswith("/api/compose/"):
             return compose(con, cfg, path.removeprefix("/api/compose/"), body)
+        if path == "/api/settings":
+            result = save_settings(body)
+            server.cfg = settings()
+            return result
+        if path == "/api/private_reply":
+            return private_reply(cfg, body)
+        if path == "/api/burner":
+            return save_burner(body)
+        if m := JOB.match(path):
+            return job(m[1], bool(m[2]))
+        if path == "/api/assistant":
+            return ask(con, cfg, body)
+        if m := PLAN_ACTION.match(path):
+            return plan_action(con, cfg, int(m[1]), m[2])
     raise ApiError(404, "Not found")
 
 
@@ -530,7 +681,6 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "TwiX"
     token: str = ""
     db_path: Path = DB_PATH
-    cfg: dict = {}
 
     def log_message(self, fmt, *args):  # keep tokens and bodies out of logs
         log.debug("%s %s", self.command, self.path.split("?")[0])
@@ -597,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401, {"error": "Missing or invalid token. Open the URL printed at startup."})
         try:
             with closing(connect(self.db_path)) as con:
-                result = route(con, self.cfg, method, self.path, body)
+                result = route(con, self.server, method, self.path, body)
         except ApiError as exc:
             return self._json(exc.status, {"error": str(exc)})
         except Exception as exc:
@@ -627,8 +777,10 @@ def load_token(path: Path = TOKEN_FILE, rotate: bool = False) -> str:
 
 
 def make_server(port: int, token: str, cfg: dict, db_path: Path = DB_PATH) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"token": token, "cfg": cfg, "db_path": db_path})
-    return ThreadingHTTPServer(("127.0.0.1", port), handler)
+    handler = type("BoundHandler", (Handler,), {"token": token, "db_path": db_path})
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.cfg = cfg  # replaced when the operator saves settings
+    return server
 
 
 def main() -> None:

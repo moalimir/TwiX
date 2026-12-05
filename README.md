@@ -1,30 +1,184 @@
+<div align="center">
+
+<img src="services/dashboard/static/favicon.svg" width="72" alt="" />
+
 # TwiX
 
-Local-first, Human-on-the-Loop X growth engine for one quality-focused account in a chosen domain.
+**A local-first, human-on-the-loop growth engine for one X account.**
+It finds conversations worth joining, drafts replies in your voice, and waits for
+your say-so before anything goes out.
 
-Full docs: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) ·
-[docs/PRD.md](docs/PRD.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
-[Implementation plan](docs/IMPLEMENTATION_PLAN.md)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab?logo=python&logoColor=white)](requirements.txt)
+[![SQLite WAL](https://img.shields.io/badge/state-SQLite%20WAL-0f80cc?logo=sqlite&logoColor=white)](scripts/init_db.py)
+[![Dry run by default](https://img.shields.io/badge/dispatch-dry%20run%20by%20default-2fb456)](config/settings.yaml)
+[![Offline tests](https://img.shields.io/badge/tests-offline-6e56cf)](tests)
 
-## Layout
+[Quickstart](#quickstart) · [Dashboard](#desktop-dashboard) · [Plain-words commands](#plain-words-commands) ·
+[Architecture](docs/ARCHITECTURE.md) · [PRD](docs/PRD.md)
 
-- `services/worker` — ingestion + intelligence (no write privilege)
-- `services/operator` — control bot + scheduler (sole write authority)
-- `services/auditor` — visibility + reach checks, breakers, learning
-- `services/intelligence` — scoring, drafting, quality gate
-- `services/dashboard` — local desktop console (same powers as the bot, no dispatch)
-- `services/common` — shared config + db helpers
-- `config/` — `settings.yaml` + prompt files
-- `scripts/init_db.py` — create `data/state.db` (run first)
-- `deploy/systemd` — unit files for a Linux host
+<br/>
 
-## Quickstart (dev)
+<img src="docs/images/dashboard-overview.png" alt="TwiX dashboard overview: mode, rolling budgets, system state, growth counters and breakers" width="100%" />
+
+</div>
+
+## Why TwiX
+
+Growth tools tend to either post blindly or need you glued to a feed. TwiX sits in
+between: a deterministic scheduler, a durable rate ledger and a set of circuit
+breakers do the boring, risky parts, and you stay the final reviewer.
+
+- 🔎 **Read-only discovery** through burner accounts, isolated from the account that writes.
+- ✍️ **Drafts with a quality gate:** injection screen, lint, similarity check, LLM critic and an offline ranker.
+- 🧑‍⚖️ **You approve:** Telegram cards or a local dashboard, with edit, hold, drop and keyboard shortcuts.
+- 💬 **Plain-words control:** "hold everything older than an hour" becomes a plan you confirm.
+- 🛑 **Fails closed:** any auth, visibility, reach or rate anomaly pauses everything.
+- 📈 **Learns slowly:** outcome sampling, persona refresh and an opt-in strategy bandit.
+- 🏠 **Local-first:** one machine, one SQLite file, no cloud service of its own.
+
+
+## How it works
+
+```mermaid
+flowchart LR
+    D["Worker<br/>discovery (burners)"] --> I["Intelligence<br/>score → draft → screen → lint → critic"]
+    I -->|queue rows| Q[("state.db<br/>queue · ledger · state")]
+    Q --> R{"You review<br/>Telegram / dashboard"}
+    A["Ask / /ask<br/>plain words"] -->|confirmed plan| Q
+    R -->|approve| S["Scheduler<br/>caps · cooldowns · breakers"]
+    S -->|sole writer| X["Executor<br/>dry run by default"]
+    X --> U["Auditor<br/>visibility · reach · outcomes"]
+    U -->|breakers · learning| Q
+```
+
+The LLM only ever writes SQLite rows. Only the scheduler calls the executor, and
+live writes stay off until you turn them on in `config/settings.yaml`.
+
+## Quickstart
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python scripts/init_db.py
+python scripts/init_db.py                     # create or upgrade data/state.db (safe to re-run)
+python -m services.dashboard.main --open      # local console on 127.0.0.1
 ```
+
+Then run the services you need:
+
+```bash
+python -m services.worker.main --once         # discovery + drafting
+python -m services.operator.main              # Telegram bot + scheduler (the only writer)
+python -m services.auditor.main --loop        # audits, breakers, learning
+```
+
+Offline test suite (no network, no X, no LLM):
+
+```bash
+for t in tests/test_*.py; do python "$t" || break; done
+```
+
+## Model routing
+
+TwiX talks to Ollama, OpenRouter, or any OpenAI-compatible gateway. This checkout
+uses a local 9Router gateway and picks the model and
+reasoning effort per kind of work in `llm.gateway_tasks`:
+
+| Task | Model | Effort | Why |
+| --- | --- | --- | --- |
+| `draft` | `cx/gpt-6-luna` | high | writing quality matters most |
+| `screen`, `critic` | `cx/gpt-6-luna` | medium | structured checks |
+| `assistant` | `cx/gpt-6-luna` | medium | plain-words commands |
+| `response` | `cx/gpt-6.1-terra` | medium | hard calls: respond, stay silent, or ask |
+
+Overrides apply only on the gateway; Ollama keeps its local model. All of these
+are editable under **Settings → Models**.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `services/worker` | ingestion + intelligence (no write privilege) |
+| `services/operator` | control bot, scheduler (sole write authority), plain-words assistant |
+| `services/auditor` | visibility + reach checks, breakers, learning |
+| `services/intelligence` | scoring, drafting, quality gate, LLM client |
+| `services/dashboard` | local desktop console (same powers as the bot, no dispatch) |
+| `services/common` | shared config + db helpers |
+| `config/` | `settings.yaml` + prompt files |
+| `scripts/init_db.py` | create `data/state.db` (run first) |
+| `deploy/systemd` | unit files for a Linux host |
+
+Full docs: [Project overview](docs/PROJECT_OVERVIEW.md) · [PRD](docs/PRD.md) ·
+[Architecture](docs/ARCHITECTURE.md) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) ·
+[Backlog](docs/BACKLOG.md)
+
+## Desktop dashboard
+
+```bash
+python -m services.dashboard.main --open   # or --port 8787 without opening a browser
+```
+
+Open the printed `http://127.0.0.1:8787/#token=…` URL once; the browser keeps the
+token. The token persists in `data/dashboard_token` (mode 0600); pass `--new-token`
+to rotate it. The console can do everything the Telegram bot does:
+
+- **Overview:** mode, breaker, rolling caps, queue counts, expiring items, setup notices.
+- **Ask:** describe what you want in plain words. Read-only questions answer at
+  once; anything else becomes a plan you confirm (see below).
+- **Review:** open and recent queues, `Open #id` lookup, source context, media
+  previews, and keyboard shortcuts (J/K, A, E, H, D). Typing in the editor holds
+  the item, like Telegram's Edit button. Approval needs the current draft revision.
+- **Reports:** 14-day discovery, draft, dry-run and execution charts; acceptance by
+  lane and action type; gate failures, lint flags, breakers, strategy scores, top
+  performers, audience pipeline, and follower history.
+- **Activity:** decisions, ledger, audit log, discoveries, outcomes, and candidates,
+  each with CSV export.
+- **Compose:** originals (scheduled or evergreen), media posts (JPEG/PNG/GIF/WebP up
+  to 5 MB), sourced originals, topic drafts, reply help, engage actions, warm-up
+  responses, private reply previews, and reconciliation.
+- **Health & runs:** health probes, one-shot discovery and audit runs with live
+  output, and the discovery (burner) session form that replaces
+  `scripts/add_account.py`.
+- **Settings:** about 80 validated settings (discovery, schedule, budgets, gate,
+  models, assistant, content, learning, audits). Saves go to
+  `config/settings.local.yaml` (gitignored, mode 0600), which overrides
+  `config/settings.yaml`. Dashboard runs use them at once; restart the worker,
+  operator, and auditor to apply them there. Live dispatch, auto-release, Tier 1
+  live, and the adapter command stay locked to `settings.yaml`.
+- Opt-in desktop alerts. Narrow windows get a scrolling section strip.
+
+It runs beside the operator and never dispatches. Run
+`python tests/test_dashboard.py` after changing it. In Telegram, `/health` runs
+the same probes.
+
+## Plain-words commands
+
+Type what you want in the dashboard's **Ask** view or send `/ask <text>` in
+Telegram: "hold every reply older than an hour", "queue a post about prefix
+caching for 9am tomorrow", "what's the status?".
+
+1. The model (gateway task `assistant`) turns the request into steps from a fixed
+   allow-list: `status`, `queue`, `stats`, `pause`, `killswitch`, `resume`, `mode`,
+   `post`, `draft`, `approve`, `hold`, `drop`, `edit`. No SQL, shell, files, or
+   executor.
+2. TwiX checks every argument and queue ID. One bad step refuses the whole plan;
+   an unclear request gets a question back instead of a guess.
+3. Read-only plans run at once. Everything else waits for **Confirm** (or the
+   Telegram **Run** button) and expires after `assistant.confirm_minutes`.
+   High-impact steps (`approve`, `resume`, `mode`) show red alerts and need a
+   second confirmation. Approvals are pinned to the draft you saw.
+4. Each step runs through the same handler as the typed command, so caps,
+   breakers and revision checks still apply. Plans and per-step results are kept
+   in `command_plans`; a confirm runs once, and a crash mid-run marks the plan
+   `INTERRUPTED` rather than re-running it.
+
+<img src="docs/images/dashboard-ask.png" alt="Ask view: a request, the proposed pause and status steps, and the Confirm and Cancel buttons" width="100%" />
+
+Turn it off with `assistant.enabled: false`. Run `python tests/test_assistant.py`
+after changing it.
+
+## Operator guide
+
+### Phase 1 discovery setup
 
 Run `add_account.py --prompt` in Terminal and enter the discovery account
 username, then the `auth_token` and `ct0` values at separate hidden prompts. The helper stores the
@@ -50,7 +204,7 @@ quality gate. Check that enriched `discovered_posts` rows have author bios and u
 to five reply snapshots, candidate recency comes from observed replies, and the burner remains
 healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
 
-## Phase 2 drafting and calibration
+### Phase 2 drafting and calibration
 
 1. Add three to five real samples of your writing as blockquotes in
    [persona_examples.md](config/prompts/persona_examples.md). The worker skips
@@ -64,10 +218,12 @@ healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
    Hosted discovery requires explicit `llm.provider: openrouter` and
    `llm.hosted_public_prompts: true`. Use that mode only with public source
    threads and reviewed voice samples free of personal information. Telegram
-   seeds always use Ollama, with `llm.local_ideation_model` for hosted setups.
+   seeds use Ollama with `llm.local_ideation_model` for hosted setups; set it to
+   `null` to send seeds to the hosted provider too.
    This checkout sets `llm.provider: gateway` with a local 9Router at
    `http://127.0.0.1:20128/v1` (auth from `LLM_GATEWAY_API_KEY` in `.env`).
-   Embeddings and `/draft` seeds still need local Ollama models.
+   `llm.gateway_tasks` picks the model and reasoning effort per kind of work
+   (see [Model routing](#model-routing)). Embeddings still need a local Ollama model.
 3. Run `python -m services.worker.main --once` to review proposed replies and quotes.
    The Telegram `/draft <topic>` command runs seeded originals through the same
    gate. Original posts require approval. Thread drafts show their parts for
@@ -88,7 +244,7 @@ critic's discard and Tier 2 thresholds. The [offline ranker](vendor/x-algorithm/
 uses pinned upstream weights with TwiX's engagement estimates. The production
 checkpoint and viewer-history inputs are unavailable.
 
-## Phase 3 Telegram dry run
+### Phase 3 Telegram dry run
 
 1. Open [@BotFather](https://t.me/BotFather) in Telegram and send `/newbot`.
    Choose a display name and a username ending in `bot`. Copy the token it gives
@@ -159,35 +315,7 @@ checkpoint and viewer-history inputs are unavailable.
 Run `python -B tests/test_phase3.py` for the simulated Telegram review flow and
 `python -B tests/test_executor.py` for the CLI confirmation contract.
 
-## Desktop dashboard
-
-```bash
-python -m services.dashboard.main --open   # or --port 8787 without opening a browser
-```
-
-Open the printed `http://127.0.0.1:8787/#token=…` URL once; the browser keeps the
-token. The token persists in `data/dashboard_token` (mode 0600); pass `--new-token`
-to rotate it. The console can do everything the Telegram bot does:
-
-- Overview: mode, breaker, rolling caps, queue counts, expiring items, setup notices.
-- Review: open and recent queues, `Open #id` lookup, source context, media
-  previews, and keyboard shortcuts (J/K, A, E, H, D). Typing in the editor holds
-  the item, like Telegram's Edit button. Approval needs the current draft revision.
-- Reports: 14-day discovery, draft, dry-run and execution charts; acceptance by
-  lane and action type; gate failures, lint flags, breakers, strategy scores, top
-  performers, audience pipeline, and follower history.
-- Activity: decisions, ledger, audit log, discoveries, outcomes, and candidates,
-  each with CSV export.
-- Compose: originals (scheduled or evergreen), media posts (JPEG/PNG/GIF/WebP up
-  to 5 MB), sourced originals, topic drafts, reply help, engage actions, warm-up
-  responses, and reconciliation.
-- Health probes, a read-only config view, and opt-in desktop alerts.
-
-It runs beside the operator and never dispatches. Run
-`python tests/test_dashboard.py` after changing it. In Telegram, `/health` runs
-the same probes.
-
-## Phase 4 audits and rollout
+### Phase 4 audits and rollout
 
 Run `python scripts/init_db.py` to add the audit tables. With the burner and
 primary public handle configured, run `python -m services.auditor.main --loop`
@@ -223,7 +351,7 @@ alert retry offline. Live dispatch is still unverified. Keep dry-run on until
 there is a verified, supported adapter and an explicitly approved Tier 3 pilot.
 Keep Tier 1 live dispatch and Tier 2 auto-release off for the pilot.
 
-## Sourced originals and difficult replies
+### Sourced originals and difficult replies
 
 Run `python scripts/init_db.py` to add source citations and excerpts to the
 queue schema before restarting the services.
@@ -232,15 +360,16 @@ queue schema before restarting the services.
   original grounded in a public repo, paper, or post. Supply the excerpt
   directly. TwiX keeps it with the review item, checks numeric claims on drafts
   and edits, and appends the citation. An explicitly enabled hosted provider can
-  receive this material. `/draft <topic>` still uses local Ollama.
+  receive this material. `/draft <topic>` uses `llm.local_ideation_model`
+  on Ollama, or the configured provider when that setting is `null`.
 - Set `content.reply_help_enabled: true` to use `/reply_help <post ID>` on a
   fresh post already captured by discovery. Approve the Tier 3 draft from its
   Telegram review card before the usual reply expiry.
 - Run `python scripts/draft_response.py` for a private reply preview. Enter a
   goal and one-line excerpt at the hidden prompts. The command uses local Ollama
-  and prints the result in Terminal. Add `--public` only when both inputs can go
-  to the configured provider. Hosted authentication for this command comes
-  from the process environment.
+  and prints the result in Terminal. Add `--public`, or set
+  `llm.private_replies_hosted: true`, only when both inputs can go to the
+  configured provider. The dashboard's Compose view offers the same preview.
 
 The [implementation plan](docs/IMPLEMENTATION_PLAN.md) tracks offline checks
 and remaining operator acceptance work.

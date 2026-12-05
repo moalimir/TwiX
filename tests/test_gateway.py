@@ -70,6 +70,22 @@ class GatewayTests(unittest.TestCase):
             llm.complete("p", GATEWAY_CFG)
         self.assertEqual(fake.calls[0][1]["headers"], {"Authorization": "Bearer secret"})
 
+    def test_gateway_tasks_pick_model_and_effort(self):
+        cfg = {"llm": {**GATEWAY_CFG["llm"], "gateway_tasks": {
+            "draft": {"effort": "high"}, "response": {"model": "terra", "effort": "medium"},
+            "screen": {"effort": "extreme"}}}}
+        fake = self.install(FakeHttpx(payload={"choices": [{"message": {"content": "x"}}]}))
+        for task in ("draft", "response", "screen", None):
+            llm.complete("p", cfg, task=task)
+        bodies = [call[1]["json"] for call in fake.calls]
+        self.assertEqual((bodies[0]["model"], bodies[0]["reasoning_effort"]), ("gemini-flash", "high"))
+        self.assertEqual((bodies[1]["model"], bodies[1]["reasoning_effort"]), ("terra", "medium"))
+        self.assertNotIn("reasoning_effort", bodies[2])  # unknown effort values are never sent
+        self.assertNotIn("reasoning_effort", bodies[3])
+        # Ollama keeps its own model: gateway task overrides never leak into a local call.
+        local = {"llm": {"provider": "ollama", "model": "llama3.1", "gateway_tasks": cfg["llm"]["gateway_tasks"]}}
+        self.assertEqual(llm.task_options(local, "response")["model"], "llama3.1")
+
     def test_complete_returns_none_on_error(self):
         self.install(FakeHttpx(error=RuntimeError("boom")))
         self.assertIsNone(llm.complete("p", GATEWAY_CFG))
@@ -77,6 +93,10 @@ class GatewayTests(unittest.TestCase):
     def test_seed_config_routes_to_local_ollama(self):
         seed = llm.local_seed_config(GATEWAY_CFG)
         self.assertEqual(seed["llm"]["provider"], "ollama")
+
+    def test_null_seed_model_keeps_hosted_provider(self):
+        cfg = {"llm": {**GATEWAY_CFG["llm"], "local_ideation_model": None}}
+        self.assertEqual(llm.local_seed_config(cfg)["llm"]["provider"], "gateway")
 
 
 if __name__ == "__main__":

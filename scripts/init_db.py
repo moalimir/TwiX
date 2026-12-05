@@ -144,7 +144,26 @@ CREATE TABLE IF NOT EXISTS breaker_alerts (
     PRIMARY KEY (event_id, chat_id)
 );
 
+-- Plain-words operator commands: the model's proposal, the confirmation, and each step's outcome.
+CREATE TABLE IF NOT EXISTS command_plans (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL CHECK (source IN ('dashboard','telegram')),
+    request     TEXT NOT NULL,
+    reply       TEXT,
+    steps       TEXT NOT NULL DEFAULT '[]',
+    alerts      TEXT NOT NULL DEFAULT '[]',
+    results     TEXT NOT NULL DEFAULT '[]',
+    status      TEXT NOT NULL CHECK (status IN ('PROPOSED','RUNNING','DONE','PARTIAL','FAILED',
+                                                'CANCELLED','EXPIRED','CLARIFY','REFUSED','INTERRUPTED')),
+    model       TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),   -- UTC, 'YYYY-MM-DD HH:MM:SS'
+    expires_at  TEXT,                                      -- UTC, same format
+    started_at  TEXT,
+    finished_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_queue_status   ON action_queue(status);
+CREATE INDEX IF NOT EXISTS idx_plans_status   ON command_plans(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_release_at);
 CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
 CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
@@ -208,7 +227,7 @@ def self_check(db_path: Path = DB_PATH) -> None:
         expected = {
             "discovered_posts", "candidates", "action_queue",
             "execution_ledger", "system_state", "audit_log", "outcomes", "review_cards", "warmup_responses",
-            "follower_snapshots", "breaker_alerts",
+            "follower_snapshots", "breaker_alerts", "command_plans",
         }
         missing = expected - tables
         assert not missing, f"missing tables: {missing}"

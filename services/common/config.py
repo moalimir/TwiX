@@ -9,6 +9,7 @@ import yaml  # PyYAML
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = ROOT / "config" / "settings.yaml"
+LOCAL_PATH = ROOT / "config" / "settings.local.yaml"
 ENV_PATH = ROOT / ".env"
 
 
@@ -24,12 +25,47 @@ def _load_env(path: Path = ENV_PATH) -> None:
         os.environ.setdefault(key.strip(), val.strip())
 
 
-@lru_cache(maxsize=1)
-def settings() -> dict:
-    """Parsed settings.yaml, cached for the process lifetime."""
-    _load_env()
+def merge(base: dict, extra: dict) -> dict:
+    """Deep-merge extra over base; nested dicts merge, everything else replaces."""
+    out = dict(base)
+    for key, value in extra.items():
+        out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def base_settings() -> dict:
     with SETTINGS_PATH.open() as f:
         return yaml.safe_load(f)
+
+
+def local_overrides() -> dict:
+    """Operator overrides saved by the dashboard (gitignored); empty when absent."""
+    try:
+        data = yaml.safe_load(LOCAL_PATH.read_text())
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_overrides(data: dict) -> None:
+    """Atomically replace the override file (mode 0600) and drop the cached settings."""
+    LOCAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LOCAL_PATH.with_name(LOCAL_PATH.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("# Written by the TwiX dashboard. Overrides config/settings.yaml; restart services to apply.\n")
+        yaml.safe_dump(data, f, sort_keys=True, allow_unicode=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, LOCAL_PATH)
+    settings.cache_clear()
+
+
+@lru_cache(maxsize=1)
+def settings() -> dict:
+    """settings.yaml with dashboard overrides applied, cached for the process lifetime."""
+    _load_env()
+    return merge(base_settings(), local_overrides())
 
 
 def secret(name: str) -> str:

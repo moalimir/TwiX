@@ -16,12 +16,15 @@ scheduler disposes. One operator, one machine, one SQLite database.
   unverified scaffold).
 - `services/auditor` — visibility + reach audits, outcome sampling, breakers, and
   learning (persona refresh, strategy bandit). Read-only.
+- `services/operator/assistant.py` — plain-words commands: the LLM proposes allow-listed
+  steps, the operator confirms, the usual handlers run; plans persist in `command_plans`.
 - `services/dashboard` — local desktop console (127.0.0.1, install token in
   `data/dashboard_token`). Same
   powers as the bot; changes queue/state rows only and never dispatches.
 - `services/intelligence` — scoring, drafting, gate. `services/common` — shared
   config and db helpers.
-- `config/` — `settings.yaml` and prompt templates. `docs/` — PRD, ARCHITECTURE, BACKLOG.
+- `config/` — `settings.yaml`, the dashboard's gitignored `settings.local.yaml`
+  overrides, and prompt templates. `docs/` — PRD, ARCHITECTURE, BACKLOG.
 
 Lifecycle: discover → draft + gate → human review → schedule → execute → audit → learn.
 
@@ -38,7 +41,7 @@ Offline test suite — run after any change:
     for t in tests/test_*.py; do python "$t" || break; done
 
 Focused suites: `test_ingest`, `test_gate`, `test_scheduler`, `test_auditor`,
-`test_dashboard`, `test_phase3` (Telegram review), `test_executor`.
+`test_dashboard`, `test_assistant` (plain-words commands), `test_phase3` (Telegram review), `test_executor`.
 
 ## Invariants (non-negotiable)
 

@@ -43,7 +43,7 @@ class DrafterTests(unittest.TestCase):
         self.assertEqual(drafter.draft(row, {}), [drafter.Draft("reply", ("first",)),
                                                 drafter.Draft("quote", ("second",))])
         prompt = self.complete.call_args.args[0]
-        self.assertEqual(self.complete.call_args.kwargs, {"system": self.system})
+        self.assertEqual(self.complete.call_args.kwargs, {"system": self.system, "task": "draft"})
         self.assertNotIn(content, self.system)
         self.assertEqual(prompt.count("<<<THREAD"), 2)
         self.assertEqual(prompt.count("THREAD>>>"), 2)

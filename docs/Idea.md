@@ -13,7 +13,7 @@ Add a third LLM provider option alongside `ollama` and `openrouter` so TwiX can 
 - Reuse existing AI subscriptions (e.g., ChatGPT Plus/Pro, Claude, Gemini) or multi-provider fallback tiers behind one local endpoint (`http://localhost:<port>/v1/chat/completions`) without adding provider-specific SDKs.
 - Keep TwiX's `httpx`-based request/response path minimal: `services/intelligence/llm.py` already sends OpenAI-style `messages` payloads and reads `choices[0].message.content` for OpenRouter.
 
-### Proposed shape (not implemented)
+### Proposed shape (implemented as `llm.provider: gateway`; see the implementation plan)
 
 - **`config/settings.yaml` (`llm:`):**
   - Support a gateway provider mode (e.g., `provider: gateway` or `openai_compatible`) with a configurable `gateway_url` (loopback by default) and optional auth env var (e.g., `LLM_GATEWAY_API_KEY`).
@@ -85,3 +85,29 @@ Add an on-demand drafting option for substantive comments, technical disagreemen
 Compare this option with ordinary drafting on the same difficult examples. Measure how often the operator would use the response, editing time, factual corrections, and model calls.
 
 See the [implementation plan](IMPLEMENTATION_PLAN.md) for the selected scope and acceptance tests.
+
+---
+
+## Natural-language operator commands
+
+Let the operator describe what they want in plain words, in Telegram or the
+dashboard, and have the LLM translate it into the existing control commands.
+Examples: "pause until tomorrow morning", "queue a post about prefix caching for
+9am", "drop everything older than an hour", "show me what failed the gate today".
+
+### Shape (implemented; see ARCHITECTURE §3.3b)
+
+- The LLM maps the request to a **proposal**: one or more calls from a fixed
+  allow-list of the commands the bot and dashboard already expose (`/post`,
+  `/schedule`, `/draft`, `/pause`, `/mode`, `/queue`, `/stats`, approve, hold,
+  drop, and so on), with typed, validated arguments. It never gets a free-form
+  shell, SQL, or executor access.
+- The operator sees the parsed plan and confirms it with one tap before anything
+  runs. Read-only queries (status, stats, reports) can run without the tap.
+- Each confirmed step runs through the same handler as the typed command, so
+  revision checks, caps, breakers, and `last_human_interaction_at` behave the
+  same. The scheduler stays the sole dispatcher.
+- Ambiguous or unsupported requests get a clarifying reply, not a guess.
+- The operator's text is trusted input, but any quoted post or link inside it is
+  still untrusted content and keeps the prompt fences.
+

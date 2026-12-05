@@ -60,7 +60,7 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-I10 — Negative-signal gate.** Estimate block / mute / report / "show less" risk for a draft and drop high-risk ones — these signals cut account-wide reach, not just the single post. Record the risk in `linter_flags`.
 - **FR-I11 — Author-engagement bias.** Prefer replies that invite the original author to respond (an author-engaged reply is the highest-weight signal) and that create curiosity driving profile visits (tracked in `outcomes.profile_visits`).
 - **FR-I12 — Difficult replies.** On demand, analyze one operator-selected conversation using bounded context. Return a draft with evidence, a clarifying question, or a recommendation to skip. The drafting model receives no X credentials, authenticated browser access, or write tools.
-- **FR-I13 — Private reply drafting.** Accept an operator-supplied inbound excerpt and goal at hidden prompts. Use local inference and a terminal preview. Keep the excerpt and response out of Telegram, logs, and durable state. The operator sends the final message manually.
+- **FR-I13 — Private reply drafting.** Accept an operator-supplied inbound excerpt and goal at hidden prompts. Use local inference by default; `llm.private_replies_hosted` opts into the configured hosted provider. Preview in the terminal or the local dashboard. Keep the excerpt and response out of Telegram, logs, and durable state. The operator sends the final message manually.
 
 ### 5.3 Control plane (FR-C)
 - **FR-C1** Push a formatted draft card per `PENDING_REVIEW` item with inline controls: **Approve Now**, **Edit**, **Hold**, **Drop**. Tier 2 cards show a countdown to auto-release.
@@ -73,7 +73,7 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-C8 — Morning digest.** Optionally batch the overnight queue into one digest message to swipe through, instead of N separate cards.
 - **FR-C9 — Kill-switch.** `/killswitch` sets `system_state=PAUSED` immediately, a hard stop independent of the automatic breakers.
 - **FR-C10 — Difficult public reply intake.** The opt-in `/reply_help <post ID>` command queues an eligible public reply through the existing gate and Tier 3 cards, with revision checks and the standard reply expiry.
-- **FR-C11 — Desktop console.** An optional loopback dashboard offers every control-plane action above, plus reports and health probes. It changes queue and state rows only and never dispatches.
+- **FR-C11 — Desktop console.** An optional loopback dashboard offers every control-plane action above, plus reports, health probes, validated settings, one-shot discovery and audit runs, and the discovery session. It changes queue and state rows only and never dispatches.
 
 ### 5.4 Autonomy tiers (FR-A)
 - **FR-A1 — Background processing.** Routine discovery and scoring can run unattended. Keep the existing live Tier 1 reaction path disabled for this rollout.
