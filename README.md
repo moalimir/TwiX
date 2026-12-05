@@ -10,7 +10,9 @@ Full docs: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) ·
 
 - `services/worker` — ingestion + intelligence (no write privilege)
 - `services/operator` — control bot + scheduler (sole write authority)
-- `services/auditor` — visibility + reach checks, breakers
+- `services/auditor` — visibility + reach checks, breakers, learning
+- `services/intelligence` — scoring, drafting, quality gate
+- `services/dashboard` — local desktop console (same powers as the bot, no dispatch)
 - `services/common` — shared config + db helpers
 - `config/` — `settings.yaml` + prompt files
 - `scripts/init_db.py` — create `data/state.db` (run first)
@@ -63,6 +65,9 @@ healthy for 72 hours. This is the PRD's Phase 1 acceptance check.
    `llm.hosted_public_prompts: true`. Use that mode only with public source
    threads and reviewed voice samples free of personal information. Telegram
    seeds always use Ollama, with `llm.local_ideation_model` for hosted setups.
+   This checkout sets `llm.provider: gateway` with a local 9Router at
+   `http://127.0.0.1:20128/v1` (auth from `LLM_GATEWAY_API_KEY` in `.env`).
+   Embeddings and `/draft` seeds still need local Ollama models.
 3. Run `python -m services.worker.main --once` to review proposed replies and quotes.
    The Telegram `/draft <topic>` command runs seeded originals through the same
    gate. Original posts require approval. Thread drafts show their parts for
@@ -153,6 +158,34 @@ checkpoint and viewer-history inputs are unavailable.
 
 Run `python -B tests/test_phase3.py` for the simulated Telegram review flow and
 `python -B tests/test_executor.py` for the CLI confirmation contract.
+
+## Desktop dashboard
+
+```bash
+python -m services.dashboard.main --open   # or --port 8787 without opening a browser
+```
+
+Open the printed `http://127.0.0.1:8787/#token=…` URL once; the browser keeps the
+token. The token persists in `data/dashboard_token` (mode 0600); pass `--new-token`
+to rotate it. The console can do everything the Telegram bot does:
+
+- Overview: mode, breaker, rolling caps, queue counts, expiring items, setup notices.
+- Review: open and recent queues, `Open #id` lookup, source context, media
+  previews, and keyboard shortcuts (J/K, A, E, H, D). Typing in the editor holds
+  the item, like Telegram's Edit button. Approval needs the current draft revision.
+- Reports: 14-day discovery, draft, dry-run and execution charts; acceptance by
+  lane and action type; gate failures, lint flags, breakers, strategy scores, top
+  performers, audience pipeline, and follower history.
+- Activity: decisions, ledger, audit log, discoveries, outcomes, and candidates,
+  each with CSV export.
+- Compose: originals (scheduled or evergreen), media posts (JPEG/PNG/GIF/WebP up
+  to 5 MB), sourced originals, topic drafts, reply help, engage actions, warm-up
+  responses, and reconciliation.
+- Health probes, a read-only config view, and opt-in desktop alerts.
+
+It runs beside the operator and never dispatches. Run
+`python tests/test_dashboard.py` after changing it. In Telegram, `/health` runs
+the same probes.
 
 ## Phase 4 audits and rollout
 

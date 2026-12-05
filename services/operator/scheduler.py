@@ -71,11 +71,11 @@ def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
 def expire_overdue(con: sqlite3.Connection, now: datetime) -> int:
     expired = []
     for qid, expiry in con.execute(
-        """SELECT id, expires_at FROM action_queue WHERE expires_at IS NOT NULL
+        """SELECT id, expires_at FROM action_queue WHERE (expires_at IS NOT NULL OR source='curated')
            AND status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED')"""
     ):
         try:
-            if parse_queue_time(expiry) > now:
+            if expiry is not None and parse_queue_time(expiry) > now:
                 continue
         except ValueError:
             log.warning("Invalid expiry on queue item %s", qid)

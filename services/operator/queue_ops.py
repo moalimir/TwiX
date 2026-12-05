@@ -51,7 +51,8 @@ def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None, *, r
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(
             """SELECT expires_at, scheduled_for, content, media_paths, action_type FROM action_queue
-               WHERE id=? AND status IN ('PENDING_REVIEW','HELD') AND action_type!='thread'""",
+               WHERE id=? AND status IN ('PENDING_REVIEW','HELD') AND action_type!='thread'
+                 AND (source!='curated' OR expires_at IS NOT NULL)""",
             (qid,),
         ).fetchone()
         if row is None:

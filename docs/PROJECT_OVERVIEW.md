@@ -39,7 +39,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 - Thread-context capture (author bio + top existing replies) so drafts never repeat points already made.
 - Follow-back candidate harvesting and fit scoring.
 - Multi-stage quality gating: deterministic linter, optional LLM critic, prompt-injection screen.
-- A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats.
+- A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats, plus a local desktop dashboard with the same powers and fuller reports. Neither one dispatches.
 - Dry-run dispatch with durable caps and history. Any automated public publishing needs a supported adapter and a separate live pilot.
 - Visibility + reach auditing and automatic circuit breakers.
 - Original content: operator-submitted and scheduled posts, local ideation, and sourced originals with citations.
@@ -61,7 +61,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | Execution / write | Dry-run backend and adapter interface | The browser-backed scaffold is unverified. Supported live public publishing is a separate milestone. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
 | Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
-| Control plane | Telegram bot | Phone-friendly draft cards with inline controls and operational commands. |
+| Control plane | Telegram bot + local dashboard | Phone-friendly draft cards with inline controls and operational commands; a loopback desktop console for review, control, reports, and health. |
 | Process mgmt | `systemd` user units (or `supervisord`) | Supervises two services + one timer with restart + fail-closed startup checks. |
 
 > Discovery depends on changing X behavior. Verify dependency updates before applying them to a running setup. See [architecture](ARCHITECTURE.md#10-dependency-management).

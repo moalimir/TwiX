@@ -15,3 +15,4 @@ venv/
 node_modules/
 # os
 .DS_Store
+data/dashboard_token

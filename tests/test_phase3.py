@@ -140,6 +140,15 @@ def test_telegram_review_dry_run(tmp_path):
         await bot.cmd_status(update, context)
         assert "Dispatch dry run" in messages[-1][0]
         assert "12 writes" in messages[-1][0] and "visibility visible" in messages[-1][0]
+        cfg["discovery"] = {"primary_handle": "primary"}
+        cfg["candidates"] = {"follower_band": [300, 15000]}
+        await bot.cmd_status(update, context)
+        assert "awaits the first primary follower count" in messages[-1][0]
+        for count in (14, 15):
+            with closing(connect()) as con, con:
+                con.execute("UPDATE system_state SET primary_follower_count=? WHERE id=1", (count,))
+            await bot.cmd_status(update, context)
+            assert ("/draft_public" in messages[-1][0]) == (count == 14)
 
         await bot.cmd_killswitch(update, context)
         with closing(connect()) as con:

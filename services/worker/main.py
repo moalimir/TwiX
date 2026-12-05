@@ -39,8 +39,8 @@ async def run(once: bool = False, discovery_only: bool = False) -> None:
                 if not discovery_only and band is not None:
                     n_drafts = gate.process_new(con, cfg, follower_band=band, policy=policy)
                 if not discovery_only:
-                    watched = ingest.curated_posts(await ingest.fetch_watched(api, cfg),
-                                                   datetime.now(timezone.utc), cfg)
+                    tweets = await ingest.fetch_watched(api, cfg)
+                    watched = await ingest.curated_posts(api, con, tweets, datetime.now(timezone.utc), cfg)
                     n_quotes = gate.process_curated(con, watched, cfg)
                 log.info("cycle done — posts=%d candidates=%d drafts=%d quotes=%d",
                          n_posts, n_cand, n_drafts, n_quotes)

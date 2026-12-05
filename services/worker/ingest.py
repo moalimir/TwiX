@@ -12,6 +12,7 @@ from asyncio import TimeoutError as AsyncTimeoutError
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from services.common.db import target_tracked
 from services.operator.queue_ops import enqueue_reaction
 
 log = logging.getLogger("twix.worker.ingest")
@@ -163,15 +164,19 @@ async def fetch_watched(api, cfg):
     return posts
 
 
-def curated_posts(tweets, now: datetime, cfg: dict) -> list[dict]:
-    """Normalize fresh, original watched-account tweets into quote-source rows (pure)."""
+async def curated_posts(api, con, tweets, now: datetime, cfg: dict) -> list[dict]:
+    """Capture thread context for fresh watched originals still eligible for review."""
     max_age = cfg["discovery"].get("watched_max_age_minutes", 180)
     seen, rows = set(), []
     for t in tweets:
         if t.id_str in seen or not _fresh_original(t, now, max_age):
             continue
         seen.add(t.id_str)
-        rows.append(normalize_post(t, now))
+        if target_tracked(con, t.id_str):
+            continue
+        post = normalize_post(t, now)
+        await capture_replies(api, post, cfg)
+        rows.append(post)
     return rows
 
 
@@ -218,15 +223,20 @@ def _rescore_candidates(con, cfg, band) -> None:
             con.executemany("UPDATE candidates SET fit_score=? WHERE user_id=?", changes)
 
 
-async def enrich_context(api, con, parent, post, cfg, band, *, enqueue_warmups=True) -> int:
+async def capture_replies(api, post, cfg) -> list:
     n = cfg["discovery"].get("context_reply_count", 5)
-    replies = [reply async for reply in api.tweet_replies(parent.id, limit=n)]
-    top = [{"id": r.id_str, "handle": r.user.username, "text": r.rawContent} for r in replies[:n]]
-    post["top_replies"] = json.dumps(top)
+    replies = [r async for r in api.tweet_replies(int(post["tweet_id"]), limit=n)][:n]
+    post["top_replies"] = json.dumps([{"id": r.id_str, "handle": r.user.username, "text": r.rawContent}
+                                      for r in replies])
+    return replies
+
+
+async def enrich_context(api, con, parent, post, cfg, band, *, enqueue_warmups=True) -> int:
+    replies = await capture_replies(api, post, cfg)
     reciprocity = int(post["author_follower_count"] < SMALL_ACCOUNT)
     candidates = [
         normalize_candidate(r.user, reciprocity, cfg, last_posted_at=r.date, last_reply_tweet_id=r.id_str, band=band)
-        for r in replies[:n]
+        for r in replies
     ]
     with con:
         upsert_post(con, post)

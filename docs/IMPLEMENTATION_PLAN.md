@@ -49,8 +49,8 @@ Grounded in the current code:
 - `retweet` exists at no layer. Pure retweet carries no voice. **Dropped in
   favor of `quote`** (lane B), which adds the operator's take.
 - Phase 6 supports Telegram photos and image documents through the `post` queue,
-  review, and dry-run path. Live media posting stays gated on a verified XActions
-  adapter that can perform X media upload.
+  review, and dry-run path. Live media posting requires a verified adapter
+  that supports X API media upload.
 - XActions is an operator-configured subprocess CLI returning one JSON
   confirmation; its command is currently unset, so the live write path is
   unverified. This is a known gap, not new code.
@@ -125,13 +125,11 @@ keys (gateway URL, optional auth env var) and `.env.example` entries. Enforce
 strict raw-JSON output; `complete()` returns `None` on timeout/auth/rate-limit so
 the gate defers cleanly. The `gateway` provider, the settings/env keys, and the
 two voice-profile prompts (Sharp Peer for replies/quotes, formal for originals)
-are landed on `feat/content-engine`. Remaining: fill
-`config/prompts/persona_examples.md` with at least three real samples — drawn
-from a reference account the operator designates, since the operator has no prior
-content of this kind — before judging draft quality; today it holds only
-placeholders, so every draft inherits generic voice.
-**Status:** offline provider tests pass. A real 9Router session and reviewed
-persona samples are pending.
+are landed on `feat/content-engine`. The voice file includes an original
+default and three temporary samples. Operator review and calibration are pending.
+**Status:** offline provider tests pass. A real 9Router session (Codex
+subscription, `cx/gpt-5.6-luna`) was verified end to end on 2026-12-05.
+Reviewed persona samples are pending.
 
 ### 2. Original text posts (lane D, offline verified)
 
@@ -149,12 +147,13 @@ canary depends on a verified adapter and explicit operator approval.
 ### 3. Curated quote-takes (lane B) — landed
 
 `ingest.fetch_watched` pulls recent original posts from
-`discovery.watched_accounts`; `ingest.curated_posts` normalizes fresh originals;
+`discovery.watched_accounts`. `ingest.curated_posts` captures the top replies for fresh originals.
 `gate.process_curated` drafts one quote-take per post — quote-only (the drafter
 restricts candidates and applies the Sharp Peer voice, so no separate
 intent-router module is needed), Tier 3, no auto-release, `source='curated'`,
 reusing the existing lint, injection screen, dedup, and atomic duplicate guard.
-The worker runs the lane each cycle after discovery. **Exit (met offline):**
+The worker runs the lane each cycle after discovery. The review deadline is
+the source publication time plus `watched_max_age_minutes`. **Exit (met offline):**
 watched posts yield quote-take drafts that pass the gate and reach `DRY_RUN`;
 skip paths create no action. Pending: real persona samples, a batched Telegram
 review digest, and the live `quote` canary.
@@ -209,27 +208,27 @@ reviews, and dry-runs it as a `post` with media, using the existing post caps an
   characters with no links.
 
 These pieces are adapter-independent: the whole forward → queue → review →
-`DRY_RUN` path builds and tests offline now, with a focused test. **Live posting
-is gated** on the external XActions CLI actually performing X media upload
-(chunked INIT/APPEND/FINALIZE to a `media_id` attached to the tweet); TwiX only
-passes paths. Live media is a real write, so it keeps human approval and the same
-canary verification as any send. **Exit:** a forwarded image is queued, reviewed,
-and reaches `DRY_RUN`; live posting is enabled only once a media-capable adapter
-is confirmed and canary-verified.
+`DRY_RUN` path builds and tests offline now, with a focused test. TwiX passes
+local paths to the adapter. The live media pilot requires a supported X API
+adapter that uploads the attachment, verifies the publishing identity, and
+confirms the individually approved post.
 
 ## Deferred / out of scope
 
 - **Live media posting.** The forward → queue → review → dry-run path ships in
-  Phase 6; going live is gated on a verified media-capable XActions CLI. Until
+  Phase 6. Going live requires a verified media-capable X API adapter. Until
   then media reaches `DRY_RUN` only, and the operator can still post by hand. An
   optional local markdown-to-PNG card render (Playwright) sent to Telegram is a
   convenience on top.
 - **Retweet.** Use `quote` instead.
 - **Telegram-channel news source.** Add later as a second source adapter; no
   pipeline change required.
-- **Automated send without a human tap.** X requires prior written approval for
-  AI-powered automated replies and retweets. The human approval is the
-  compliance boundary; never wire auto-release for these types.
+- **Live publishing is a separate release.** Pilot each supported action type
+  with a verified API adapter, a confirmed publishing identity, and individual
+  operator approval. Timed veto and adaptive allocation have separate opt-ins.
+  X prohibits website scripting and automated likes. AI-powered automated
+  reply bots also require X's prior written approval and must meet its
+  reply-specific rules.
   [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
 ## Isolation and verification
@@ -264,7 +263,8 @@ is confirmed and canary-verified.
 
 ## Behavioral humanization
 
-Two layers, split by where the behavior lives:
+The scheduler owns pacing. The browser behavior described below belongs to the
+historical XActions scaffold and is outside the supported live release.
 
 - **Timing — TwiX, already present.** The scheduler executes only within
   `waking_hours`, jitters its tick (`scheduler_tick_minutes`), randomizes the
@@ -275,10 +275,8 @@ Two layers, split by where the behavior lives:
 - **In-session browser behavior — XActions adapter, not TwiX.** Mouse paths,
   typing cadence, scroll, dwell, and non-deterministic element interaction happen
   inside the browser session, which TwiX does not drive — it shells out to the
-  adapter CLI and reads one JSON confirmation. So human-like interaction is an
-  **adapter requirement**, listed alongside the adapter's other capabilities
-  (media upload, confirmation contract). TwiX has no browser and cannot add mouse
-  movement; do not plan it as TwiX code.
+  adapter CLI and reads one JSON confirmation. The supported pilot uses the X
+  API for the approved action and its confirmation.
 
 This is pacing to stay within human norms for one human-approved account, not a
 way to bypass X rules. Automated posting that X requires approval for still needs

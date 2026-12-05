@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>TwiX · Control</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <div class="brand-name">TwiX</div>
+        <div class="brand-sub">Operator console</div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <button class="nav-item" data-view="overview"><span class="nav-ico" aria-hidden="true">◎</span>Overview</button>
+      <button class="nav-item" data-view="review"><span class="nav-ico" aria-hidden="true">✓</span>Review<span class="nav-badge" id="badge-review" hidden></span></button>
+      <button class="nav-item" data-view="reports"><span class="nav-ico" aria-hidden="true">▤</span>Reports</button>
+      <button class="nav-item" data-view="activity"><span class="nav-ico" aria-hidden="true">≋</span>Activity</button>
+      <button class="nav-item" data-view="compose"><span class="nav-ico" aria-hidden="true">✎</span>Compose</button>
+      <button class="nav-item" data-view="health"><span class="nav-ico" aria-hidden="true">♥</span>Health</button>
+      <button class="nav-item" data-view="config"><span class="nav-ico" aria-hidden="true">⚙</span>Config</button>
+    </nav>
+    <div class="sidebar-foot">
+      <button class="btn btn-small" id="btn-alerts" title="Desktop notifications for new drafts, expiring items and breakers">Enable alerts</button>
+      <div class="conn"><span class="dot" id="conn-dot"></span><span id="conn-text">Connecting…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="view-title">Overview</h1>
+        <div class="subtle" id="view-sub"></div>
+      </div>
+      <div class="topbar-right">
+        <span class="pill" id="mode-pill">—</span>
+        <span class="pill pill-outline" id="dispatch-pill">—</span>
+        <div class="segmented" role="group" aria-label="Operating mode">
+          <button class="seg" id="mode-active" data-mode="ACTIVE">Active</button>
+          <button class="seg" id="mode-away" data-mode="AWAY">Away</button>
+        </div>
+        <button class="btn" id="btn-pause">Pause</button>
+        <button class="btn btn-primary" id="btn-resume">Resume</button>
+        <button class="btn btn-danger" id="btn-kill" title="Pause and block new dispatches">Kill switch</button>
+      </div>
+    </header>
+    <div class="banner" id="banner" hidden></div>
+    <section class="view" id="view"></section>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

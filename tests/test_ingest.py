@@ -101,15 +101,31 @@ def test_fetch_watched_queries_each_handle() -> None:
                     ("from:simonw lang:en -filter:replies", 5)]
 
 
-def test_curated_posts_filters_and_normalizes() -> None:
-    cfg = {"discovery": {"watched_max_age_minutes": 180}}
+def test_curated_posts_filters_and_normalizes(tmp_path: Path) -> None:
+    cfg = {"discovery": {"watched_max_age_minutes": 180, "context_reply_count": 1}}
+    con = _con(tmp_path)
     fresh = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
     dup = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
     reply = _tweet(id_str="31", inReplyToTweetId=9)
     old = _tweet(id_str="32", date=NOW - timedelta(minutes=200))
-    rows = ingest.curated_posts([fresh, dup, reply, old], NOW, cfg)
+    with con:
+        con.execute("INSERT INTO action_queue(action_type, target_tweet_id, autonomy_tier) VALUES ('quote','33',3)")
+    calls = []
+
+    class FakeAPI:
+        async def tweet_replies(self, parent, limit):
+            assert not con.in_transaction
+            calls.append((parent, limit))
+            yield _tweet(id_str="99", rawContent="A point already made in the thread")
+
+    rows = asyncio.run(ingest.curated_posts(FakeAPI(), con, [fresh, dup, reply, old, _tweet(id_str="33")], NOW, cfg))
+    assert calls == [(30, 1)]
     assert [r["tweet_id"] for r in rows] == ["30"]
     assert rows[0]["text"] == "hello world"
+    assert json.loads(rows[0]["top_replies"]) == [
+        {"id": "99", "handle": "alice", "text": "A point already made in the thread"}
+    ]
+    con.close()
 
 
 def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path) -> None:
@@ -236,5 +252,6 @@ if __name__ == "__main__":
         test_read_cycle_filters_before_enrichment_and_resizes_targets(Path(d))
     test_freshness_filter()
     test_fetch_watched_queries_each_handle()
-    test_curated_posts_filters_and_normalizes()
+    with tempfile.TemporaryDirectory() as d:
+        test_curated_posts_filters_and_normalizes(Path(d))
     print("all ingest tests passed")

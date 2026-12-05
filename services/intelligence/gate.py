@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
+from services.common.db import target_tracked
 from services.intelligence import critic, drafter, grounding, llm, ranker, response
 from services.intelligence.drafter import Draft
 from services.intelligence.scorer import score_post
@@ -111,12 +112,12 @@ def tier_for(score: float | None, cfg: dict, away: bool) -> int | None:
     return None
 
 
-def _reply_expiry(row: dict, cfg: dict) -> datetime:
+def _source_expiry(row: dict, minutes: int) -> datetime:
     posted_at = row["posted_at"]
     parent = datetime.fromisoformat(posted_at[:-1] + "+00:00" if posted_at.endswith("Z") else posted_at)
     if parent.tzinfo is None:
         parent = parent.replace(tzinfo=timezone.utc)
-    return parent.astimezone(timezone.utc) + timedelta(minutes=cfg["veto_windows"]["reply_expires_minutes"])
+    return parent.astimezone(timezone.utc) + timedelta(minutes=minutes)
 
 
 def windows(action_type: str, row: dict, now: datetime, cfg: dict) -> tuple[str, str]:
@@ -124,7 +125,7 @@ def windows(action_type: str, row: dict, now: datetime, cfg: dict) -> tuple[str,
     if action_type == "reply":
         lo, hi = v["reply_minutes"]
         auto = now + timedelta(minutes=(lo + hi) / 2)
-        expires = _reply_expiry(row, cfg)
+        expires = _source_expiry(row, v["reply_expires_minutes"])
     else:
         lo, hi = v["quote_follow_hours"]
         auto = now + timedelta(hours=(lo + hi) / 2)
@@ -215,13 +216,6 @@ def _winner(assessments: list[Assessment], cfg: dict, policy: learn.GrowthPolicy
     ))
 
 
-def _tracked(con, tweet_id: str) -> bool:
-    return con.execute(
-        "SELECT 1 FROM action_queue WHERE action_type IN ('reply','quote') AND target_tweet_id=?",
-        (tweet_id,),
-    ).fetchone() is not None
-
-
 def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | None:
     source = row.get("source", "discovered")
     tweet_id = row.get("tweet_id")
@@ -233,9 +227,9 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
     injected = bool(flags & INJECTION_FLAGS)
     with con:
         con.execute("BEGIN IMMEDIATE")
-        if tweet_id is not None and _tracked(con, tweet_id):
+        if tweet_id is not None and target_tracked(con, tweet_id):
             return None
-        if source == "reply_help" and row["reply_expiry"] <= (now or datetime.now(timezone.utc)):
+        if source in ("reply_help", "curated") and row["review_expiry"] <= (now or datetime.now(timezone.utc)):
             return None
         # Review and dispatch can change duplicate references during evaluation.
         if result is not None and _recent(con) != recent:
@@ -259,8 +253,8 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
             away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
             tier = tier_for(result.critic_score, cfg, away)
             auto, expiry = windows(action, row, now or datetime.now(timezone.utc), cfg)
-        elif result and source == "reply_help":
-            expiry = row["reply_expiry"].isoformat()
+        elif result and source in ("reply_help", "curated"):
+            expiry = row["review_expiry"].isoformat()
         content = "\n\n".join(result.draft.parts) if result else None
         url = row.get("source_url") if result else None
         if url is not None:
@@ -361,7 +355,7 @@ def process_sourced_post(con: sqlite3.Connection, url: str, excerpt: str, cfg: d
 def process_reply_help(con: sqlite3.Connection, tweet_id: str, cfg: dict, now: datetime | None = None, *,
                        draft_fn=response.draft, embed_fn=embed, screen_fn=critic.screen,
                        critic_fn=critic.score) -> int | None:
-    if cfg.get("content", {}).get("reply_help_enabled") is not True or _tracked(con, tweet_id):
+    if cfg.get("content", {}).get("reply_help_enabled") is not True or target_tracked(con, tweet_id):
         return None
     post = con.execute("SELECT * FROM discovered_posts WHERE tweet_id=?", (tweet_id,)).fetchone()
     if post is None or not isinstance(post["posted_at"], str) or not any(c in post["posted_at"] for c in "T "):
@@ -369,7 +363,7 @@ def process_reply_help(con: sqlite3.Connection, tweet_id: str, cfg: dict, now: d
     tick = now or datetime.now(timezone.utc)
     row = {**dict(post), "source": "reply_help"}
     try:
-        expiry = _reply_expiry(row, cfg)
+        expiry = _source_expiry(row, cfg["veto_windows"]["reply_expires_minutes"])
         if not tick < expiry <= tick + timedelta(minutes=cfg["veto_windows"]["reply_expires_minutes"]):
             return None
         excerpts = response.public_excerpts(row)
@@ -382,7 +376,7 @@ def process_reply_help(con: sqlite3.Connection, tweet_id: str, cfg: dict, now: d
         return None
     context = {"tweet_id": tweet_id, "author_id": post["author_id"], "text": excerpts["parent"],
                "top_replies": [{"id": key, "text": text} for key, text in excerpts.items() if key != "parent"],
-               "source": "reply_help", "reply_expiry": expiry}
+               "source": "reply_help", "review_expiry": expiry}
     return _process(con, context, cfg, now, lambda *_: [Draft("reply", (result.text,))],
                     embed_fn, screen_fn, critic_fn, None)
 
@@ -394,7 +388,10 @@ def process_curated(con: sqlite3.Connection, posts: list[dict], cfg: dict, now: 
     policy = policy or learn.growth_policy(con, cfg)
     enqueued = 0
     for post in posts:
-        row = {**post, "source": "curated"}
+        expiry = _source_expiry(post, cfg["discovery"].get("watched_max_age_minutes", 180))
+        if post.get("top_replies") is None or expiry <= (now or datetime.now(timezone.utc)):
+            continue
+        row = {**post, "source": "curated", "review_expiry": expiry}
         qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy)
         enqueued += qid is not None
     return enqueued

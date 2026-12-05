@@ -4,7 +4,7 @@ Live polling needs TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and the `telegram`
 package. Offline tests use a fake Telegram transport.
 
 Commands: /status /pause /resume /mode /post /schedule /draft /draft_public /reply_help
-/edit /queue /stats /killswitch /reconcile /like /bookmark /response /follow /unfollow.
+/edit /queue /stats /health /killswitch /reconcile /like /bookmark /response /follow /unfollow.
 """
 from __future__ import annotations
 
@@ -18,9 +18,10 @@ from tempfile import NamedTemporaryFile
 
 from services.common.db import audit_healthy, connect
 from services.intelligence import gate, grounding
-from services.operator import media, queue_ops, review, scheduler, stats
+from services.operator import health, media, queue_ops, review, scheduler, stats
 from services.operator.executor import confirmed_tweet_id, live_enabled
 from services.operator.review import push_new_cards, review_chat_id
+from services.worker.ingest import target_follower_band
 
 log = logging.getLogger("twix.operator.bot")
 
@@ -78,8 +79,8 @@ async def cmd_status(update, context):
     now = datetime.now(timezone.utc)
     con = connect()
     try:
-        mode, reason = con.execute(
-            "SELECT mode, breaker_reason FROM system_state WHERE id=1").fetchone()
+        mode, reason, followers = con.execute(
+            "SELECT mode, breaker_reason, primary_follower_count FROM system_state WHERE id=1").fetchone()
         unresolved = con.execute(
             "SELECT id FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') "
             "ORDER BY id LIMIT 1").fetchone()
@@ -104,6 +105,13 @@ async def cmd_status(update, context):
              f"Evergreen buffer {buffer}/{cfg.get('content', {}).get('evergreen_buffer_min', 5)}"]
     if reason:
         lines.append(f"Breaker {reason}")
+    if cfg.get("discovery", {}).get("primary_handle"):
+        if followers is None:
+            lines.append("Routine targeting awaits the first primary follower count.")
+        elif target_follower_band(cfg, followers) is None:
+            lines.append(f"Last sample · {followers} followers. The relative target range falls outside the "
+                         "configured follower limits. Use watched accounts for curated quotes or "
+                         "/draft_public for a sourced original.")
     if unresolved:
         lines.append(f"Unresolved action #{unresolved[0]}")
     if live:
@@ -130,24 +138,34 @@ async def cmd_pause(update, context):
 async def cmd_resume(update, context):
     if not _operator(update):
         return
-    cfg = context.application.bot_data["cfg"]
-    with closing(connect()) as con, con:
+    with closing(connect()) as con:
+        message = resume(con, context.application.bot_data["cfg"])
+    await _reply(update, message)
+
+
+def resume(con, cfg: dict) -> str:
+    """Clear a breaker only when visibility and, for live dispatch, the auditor allow it."""
+    with con:
         con.execute("BEGIN IMMEDIATE")
         if scheduler.visibility_unresolved(con):
-            message = "PAUSED. Wait for the auditor to confirm reply visibility before resuming."
-        elif live_enabled(cfg) and not audit_healthy(con, datetime.now(timezone.utc)):
-            message = "PAUSED. Wait for a successful auditor pass before resuming."
-        elif scheduler.clear(con):
-            message = "resumed (ACTIVE)"
-        else:
-            message = "resolve the uncertain action before resuming"
-    await _reply(update, message)
+            return "PAUSED. Wait for the auditor to confirm reply visibility before resuming."
+        if live_enabled(cfg) and not audit_healthy(con, datetime.now(timezone.utc)):
+            return "PAUSED. Wait for a successful auditor pass before resuming."
+        if scheduler.clear(con):
+            return "resumed (ACTIVE)"
+        return "resolve the uncertain action before resuming"
 
 
 async def cmd_killswitch(update, context):
     if not _authed(update):
         return
-    with closing(connect()) as con, con:
+    with closing(connect()) as con:
+        message = killswitch(con)
+    await _reply(update, message)
+
+
+def killswitch(con) -> str:
+    with con:
         scheduler.trip(con, "killswitch", only_if_running=True)
         pending = con.execute("SELECT id, status FROM action_queue "
                               "WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') ORDER BY id LIMIT 1").fetchone()
@@ -156,7 +174,7 @@ async def cmd_killswitch(update, context):
     if pending:
         detail = "was already claimed and may still finish" if pending[1] == "EXECUTING" else "awaits reconciliation"
         message += f" Action #{pending[0]} {detail}."
-    await _reply(update, message)
+    return message
 
 
 async def cmd_mode(update, context):
@@ -402,6 +420,18 @@ async def cmd_stats(update, context):
     await _reply(update, s)
 
 
+async def cmd_health(update, context):
+    if not _operator(update):
+        return
+    cfg = context.application.bot_data["cfg"]
+
+    def probe():
+        with closing(connect()) as con:
+            return health.format_health(health.check(con, cfg))
+
+    await _reply(update, await asyncio.to_thread(probe))
+
+
 async def cmd_reaction(update, context):
     if not _operator(update):
         return
@@ -497,10 +527,10 @@ def build_app(cfg: dict):
                      ("killswitch", cmd_killswitch), ("mode", cmd_mode), ("post", cmd_post),
                      ("schedule", cmd_schedule), ("draft", cmd_draft), ("draft_public", cmd_draft_public),
                      ("reply_help", cmd_reply_help), ("edit", cmd_edit),
-                     ("queue", cmd_queue), ("stats", cmd_stats), ("reconcile", cmd_reconcile),
+                     ("queue", cmd_queue), ("stats", cmd_stats), ("health", cmd_health), ("reconcile", cmd_reconcile),
                      ("like", cmd_reaction), ("bookmark", cmd_reaction), ("response", cmd_response),
                      ("follow", cmd_relationship), ("unfollow", cmd_relationship)]:
-        app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help")))
+        app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help", "health")))
     app.add_handler(CallbackQueryHandler(on_button))
     # Keep pause and kill-switch commands responsive while Telegram downloads an image.
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ingest_media, block=False))

@@ -100,6 +100,8 @@ delivery order and checks.
 - **Primary account baseline:** when `discovery.primary_handle` is set, a burner reads that public profile once per cycle and records the follower count and sample time in `system_state`. Discovery never uses the primary account's authenticated browser or cookies. An unavailable count or a transient connection failure allows fresh originals to be recorded while enrichment and drafting are skipped. A prior sample remains available for diagnosis.
 - **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), last observed reply time, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down). The eligible follower range is the inclusive intersection of configured 2–20× relative bounds and the configurable absolute 300–15,000 safety band. An empty intersection yields no targets. Each fresh primary sample rescores existing candidates, preserving out-of-range records with a zero fit score. Without a configured public handle, the existing absolute range remains available for compatibility. No extra per-candidate profile calls are needed; observed replies supply recency.
 - **Persistence:** network reads complete before short SQLite write transactions. This leaves the operator able to pause execution while discovery awaits X.
+- Watched-account quotes use the same reply snapshots for drafting and novelty checks. Their Tier 3 review window ends `watched_max_age_minutes` after the source was published. Legacy curated quotes without a deadline expire on the scheduler's next active tick.
+- When the last primary follower count gives an empty target range, `/status` points the operator to curated quotes and sourced originals.
 
 ### 3.2 Worker — intelligence (credential-free)
 - **Scorer:** ranks by freshness, reply/bookmark velocity, relevance; discards >45 min.
@@ -113,13 +115,22 @@ delivery order and checks.
 
 ### 3.3 Operator — control bot (Telegram)
 - Sends draft cards with content, target links, scores, and a Tier 2 countdown. SQLite stores the Telegram receipt after delivery so failed sends are retried and restarts retain confirmed deliveries. A send interrupted before receipt persistence can produce a duplicate card for the same action. Inline edits hold the item and clear timed release. Approval buttons are tied to the content revision shown on the card.
-- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta).
+- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta); `/health` (model gateway, Ollama models, burner pool, Telegram config, and last worker, auditor, and operator activity).
 - An image sent or forwarded in the authorized private Telegram chat creates a Tier 3 manual post. The caption must have 1–280 characters and no links. TwiX stores the image in `data/media/` and shows an attachment count on the review card. Retrying the same Telegram message reuses the saved attachment and queue item.
 - `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
 - If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
 - The optional morning digest batches overnight manual-review items. Use `/queue <id>` to open a card from the digest. Timed veto items receive individual cards.
 - After 24 hours without operator activity, ACTIVE switches to AWAY. Lower caps and a stricter critic threshold apply, and follows pause. Operator activity reverses automatic AWAY. Manual AWAY changes through `/mode`.
 - Authorized commands and taps update `system_state.last_human_interaction_at`. `/status` includes remaining rolling caps, queue depth, evergreen stock, the last audit, and any breaker or unresolved action.
+
+### 3.3a Desktop dashboard (optional)
+- `services/dashboard` serves a local operator console on `127.0.0.1` with the same powers as the bot: review (approve by content revision, edit, hold, drop), pause, resume, kill switch, mode, reconcile, content submission, read-only activity and config, and the `/health` probes.
+- It writes queue and state rows through `queue_ops`, `scheduler.trip/clear/reconcile`, and the bot's `resume`/`killswitch` guards. It never invokes the executor, so the scheduler stays the sole dispatcher.
+- Every API call needs the install token (`X-TwiX-Token` header, stored 0600 in `data/dashboard_token`, rotated with `--new-token`) and a loopback `Host` header. POSTs must be JSON within a size limit. Responses carry a strict CSP, and the page renders scraped and drafted text as plain text only.
+- Editing a draft holds it first, and approval must name the current content revision, so a stale tab cannot approve changed text.
+- Media uploads are checked by magic bytes and size (5 MB), stored content-addressed in the media folder, and pass the same caption lint as Telegram media posts.
+- Reports are read-only aggregates over the queue, ledger, audit log, outcomes, candidates, and follower snapshots.
+- Only actions update `last_human_interaction_at`; an open, auto-refreshing tab does not keep the system out of AWAY.
 
 ### 3.4 Operator — scheduler / dispatcher (sole write authority)
 Polls on jittered 3–5 minute intervals. Claims occur within configured local waking hours. Each tick proceeds in order.
@@ -238,7 +249,7 @@ publishing identity and stop on a mismatch.
 ### 6.3 Privilege separation
 
 Models return text to application code. Only the scheduler invokes a live
-adapter. Difficult replies require enforced harness isolation with no tools,
+adapter. The Telegram bot and the desktop dashboard change queue and state rows only. Difficult replies require enforced harness isolation with no tools,
 inherited MCP connections, or retained transcripts. A working directory alone
 does not isolate credentials or files.
 

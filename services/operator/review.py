@@ -45,6 +45,8 @@ def card_text(row, cfg, now, runtime, delivered=None):
     if row["injection_flag"]:
         title += " · INJECTION"
     details = []
+    if row.get("source") == "curated" and row["status"] in OPEN:
+        details.append(f"Review by {row['expires_at']}" if row["expires_at"] else "Review deadline unavailable")
     if row.get("media_paths") is not None:
         try:
             paths = post_paths(row["media_paths"], row["action_type"], row["content"])

@@ -73,6 +73,7 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-C8 — Morning digest.** Optionally batch the overnight queue into one digest message to swipe through, instead of N separate cards.
 - **FR-C9 — Kill-switch.** `/killswitch` sets `system_state=PAUSED` immediately, a hard stop independent of the automatic breakers.
 - **FR-C10 — Difficult public reply intake.** The opt-in `/reply_help <post ID>` command queues an eligible public reply through the existing gate and Tier 3 cards, with revision checks and the standard reply expiry.
+- **FR-C11 — Desktop console.** An optional loopback dashboard offers every control-plane action above, plus reports and health probes. It changes queue and state rows only and never dispatches.
 
 ### 5.4 Autonomy tiers (FR-A)
 - **FR-A1 — Background processing.** Routine discovery and scoring can run unattended. Keep the existing live Tier 1 reaction path disabled for this rollout.

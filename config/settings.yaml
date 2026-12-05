@@ -42,10 +42,10 @@ gate:
   critic_discard_below: 7.0
 
 llm:
-  provider: auto          # auto/ollama = local Ollama. openrouter and gateway are explicit hosted providers.
-  hosted_public_prompts: false  # required for openrouter/gateway; use only with public sources and shareable voice samples
-  gateway_url: null       # OpenAI-compatible base URL (e.g. http://localhost:3000/v1) for provider: gateway; auth via LLM_GATEWAY_API_KEY
-  model: "llama3.1"       # ollama model name, openrouter model id, or gateway model id
+  provider: gateway       # auto/ollama = local Ollama. openrouter and gateway are explicit hosted providers.
+  hosted_public_prompts: true   # required for openrouter/gateway; use only with public sources and shareable voice samples
+  gateway_url: "http://127.0.0.1:20128/v1"  # local 9Router, routed to the Codex subscription; auth via LLM_GATEWAY_API_KEY
+  model: "cx/gpt-5.6-luna"  # ollama model name, openrouter model id, or gateway model id
   local_ideation_model: "llama3.1"  # local seed model when discovery uses OpenRouter
   embedding_model: "nomic-embed-text"  # local Ollama model, including when drafting uses OpenRouter
   critic_model: null      # optional separate model on the configured chat provider
