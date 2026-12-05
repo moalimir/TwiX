@@ -232,7 +232,7 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
         if source in ("reply_help", "curated") and row["review_expiry"] <= (now or datetime.now(timezone.utc)):
             return None
         # Review and dispatch can change duplicate references during evaluation.
-        if result is not None and _recent(con) != recent:
+        if result is not None and recent_texts(con) != recent:
             return None
         con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)", (tweet_id, decision))
         con.executemany(
@@ -274,7 +274,7 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
     return cur.lastrowid if result else None
 
 
-def _recent(con: sqlite3.Connection) -> list[str]:
+def recent_texts(con: sqlite3.Connection, exclude_id: int | None = None) -> list[str]:
     executed = con.execute(
         """SELECT q.content FROM execution_ledger l JOIN action_queue q
              ON l.executed_tweet_id=q.executed_tweet_id AND l.action_type=q.action_type
@@ -282,9 +282,9 @@ def _recent(con: sqlite3.Connection) -> list[str]:
            ORDER BY l.executed_at DESC, l.id DESC LIMIT 50"""
     )
     queued = con.execute(
-        """SELECT content, action_type FROM action_queue WHERE content IS NOT NULL AND
+        """SELECT content, action_type FROM action_queue WHERE id IS NOT ? AND content IS NOT NULL AND
            status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED','EXECUTING','EXECUTION_UNKNOWN','DRY_RUN')
-           ORDER BY id DESC LIMIT 50"""
+           ORDER BY id DESC LIMIT 50""", (exclude_id,)
     )
     return [r[0] for r in executed] + [
         part for text, action in queued for part in (text.split("\n\n") if action == "thread" else (text,))
@@ -292,23 +292,47 @@ def _recent(con: sqlite3.Connection) -> list[str]:
     ]
 
 
+def assess_planned_text(con, cfg, text, request, item=None):
+    """Assess the exact proposed text, including edits to an existing queue item."""
+    action = item["action_type"] if item else "post"
+    context = request
+    if item:
+        context += "\nOriginal draft:\n" + item["content"]
+    row = {"source": "ideation", "text": context}
+    if item and item["source_url"]:
+        row = {"source": "sourced", "text": item["source_excerpt"], "source_url": item["source_url"]}
+        text = text.removesuffix("\n\n" + item["source_url"]).strip()
+    elif item and action in ("reply", "quote"):
+        post = con.execute("SELECT * FROM discovered_posts WHERE tweet_id=?", (item["target_tweet_id"],)).fetchone()
+        if post is None:
+            return ["source_unavailable"], []
+        row = dict(post)
+    parts = tuple(text.split("\n\n")) if action == "thread" else (text,)
+    if any(injection_flags(part, [context]) for part in parts):
+        return ["injection"], []
+    recent = recent_texts(con, item["id"] if item else None)
+    assessment, = _assess(row, [Draft(action, parts)], cfg, recent, embed, critic.screen, critic.score)
+    return assessment.flags, recent
+
+
 def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | None,
-                    min_velocity: float) -> list[dict]:
+                    min_velocity: float, oldest: datetime) -> list[dict]:
     lo, hi = follower_band if follower_band is not None else (None, None)
     rows = con.execute(
         """SELECT * FROM discovered_posts d
-           WHERE (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
+           WHERE datetime(d.posted_at) >= datetime(?)
+             AND (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
                                AND d.author_follower_count BETWEEN ? AND ?))
              AND NOT EXISTS (SELECT 1 FROM action_queue q
                              WHERE q.action_type IN ('reply','quote') AND q.target_tweet_id=d.tweet_id)""",
-        (lo, min_velocity, lo, hi),
+        (oldest.isoformat(), lo, min_velocity, lo, hi),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy) -> int | None:
     candidates = draft_fn(row, cfg)
-    recent = _recent(con) if candidates else []
+    recent = recent_texts(con) if candidates else []
     assessments = _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) if candidates else []
     result = _winner(assessments, cfg, policy)
     return _write_decision(con, row, assessments, result, recent, now, cfg)
@@ -325,7 +349,8 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
     min_score = cfg.get("llm", {}).get("min_post_score", 0.35)
     min_velocity = cfg["discovery"].get("min_velocity", 0.1)
     enqueued = 0
-    for row in _unqueued_posts(con, follower_band, min_velocity):
+    oldest = (now or datetime.now(timezone.utc)) - timedelta(minutes=cfg["discovery"]["max_post_age_minutes"])
+    for row in _unqueued_posts(con, follower_band, min_velocity, oldest):
         tick = now or datetime.now(timezone.utc)
         score = score_post(row, cfg, tick)
         if not score or score < min_score:
@@ -333,6 +358,10 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
         qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy)
         enqueued += qid is not None
     return enqueued
+
+
+NO_SEED_DRAFT = ("No draft passed the quality gate. The model skips a bare topic it has no "
+                 "clear angle on, so add a concrete detail or claim and try again.")
 
 
 def process_seed(con: sqlite3.Connection, seed: str, cfg: dict, *,

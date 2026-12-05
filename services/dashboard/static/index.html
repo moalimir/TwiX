@@ -7,7 +7,18 @@
   <title>TwiX · Control</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <!-- Classic scripts share one global scope and run in this order; main.js starts the app. -->
+  <script src="/js/core.js" defer></script>
+  <script src="/js/chrome.js" defer></script>
+  <script src="/js/overview.js" defer></script>
+  <script src="/js/review.js" defer></script>
+  <script src="/js/reports.js" defer></script>
+  <script src="/js/activity.js" defer></script>
+  <script src="/js/compose.js" defer></script>
+  <script src="/js/health.js" defer></script>
+  <script src="/js/settings.js" defer></script>
+  <script src="/js/ask.js" defer></script>
+  <script src="/js/main.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">

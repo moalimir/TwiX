@@ -12,7 +12,15 @@ from services.auditor.learn import strategy_for
 from services.intelligence.grounding import cited_post
 from services.operator.media import post_paths
 
-OPEN = ("PENDING_REVIEW", "HELD")
+APPROVABLE = ("PENDING_REVIEW", "HELD")
+HOLDABLE = ("PENDING_REVIEW", "AUTO_RELEASED")
+OPEN = (*APPROVABLE, "AUTO_RELEASED")
+UNRESOLVED = ("EXECUTING", "EXECUTION_UNKNOWN")
+
+
+def marks(statuses: tuple[str, ...]) -> str:
+    """Placeholders for `status IN (...)`; pass the same tuple as parameters."""
+    return ",".join("?" * len(statuses))
 
 
 def parse_queue_time(value: str, *, require_offset: bool = False) -> datetime:
@@ -50,10 +58,10 @@ def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None, *, r
     with con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute(
-            """SELECT expires_at, scheduled_for, content, media_paths, action_type FROM action_queue
-               WHERE id=? AND status IN ('PENDING_REVIEW','HELD') AND action_type!='thread'
+            f"""SELECT expires_at, scheduled_for, content, media_paths, action_type FROM action_queue
+               WHERE id=? AND status IN ({marks(APPROVABLE)}) AND action_type!='thread'
                  AND (source!='curated' OR expires_at IS NOT NULL)""",
-            (qid,),
+            (qid, *APPROVABLE),
         ).fetchone()
         if row is None:
             return False
@@ -74,8 +82,8 @@ def approve(con: sqlite3.Connection, qid: int, now: datetime | None = None, *, r
 
 def drop(con: sqlite3.Connection, qid: int) -> bool:
     cur = con.execute(
-        "UPDATE action_queue SET status='REJECTED' WHERE id=? AND status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')",
-        (qid,),
+        f"UPDATE action_queue SET status='REJECTED' WHERE id=? AND status IN ({marks(OPEN)})",
+        (qid, *OPEN),
     )
     con.commit()
     return cur.rowcount > 0
@@ -83,7 +91,7 @@ def drop(con: sqlite3.Connection, qid: int) -> bool:
 
 def hold(con: sqlite3.Connection, qid: int) -> bool:
     cur = con.execute(
-        "UPDATE action_queue SET status='HELD' WHERE id=? AND status IN ('PENDING_REVIEW','AUTO_RELEASED')", (qid,))
+        f"UPDATE action_queue SET status='HELD' WHERE id=? AND status IN ({marks(HOLDABLE)})", (qid, *HOLDABLE))
     con.commit()
     return cur.rowcount > 0
 
@@ -105,10 +113,10 @@ def edit(con: sqlite3.Connection, qid: int, text: str) -> bool:
     except ValueError:
         return False
     cur = con.execute(
-        """UPDATE action_queue SET content=?, autonomy_tier=3, auto_release_at=NULL, critic_score=NULL, algo_score=NULL,
+        f"""UPDATE action_queue SET content=?, autonomy_tier=3, auto_release_at=NULL, critic_score=NULL, algo_score=NULL,
            status=CASE WHEN status='AUTO_RELEASED' THEN 'PENDING_REVIEW' ELSE status END
-           WHERE id=? AND content IS NOT NULL AND status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')""",
-        (text, qid),
+           WHERE id=? AND content IS NOT NULL AND status IN ({marks(OPEN)})""",
+        (text, qid, *OPEN),
     )
     con.commit()
     return cur.rowcount > 0
@@ -141,8 +149,8 @@ def enqueue_manual(con: sqlite3.Connection, text: str, action_type: str = "post"
 
 def list_pending(con: sqlite3.Connection, limit: int = 20, *, after: int = 0) -> list[dict]:
     rows = con.execute(
-        "SELECT * FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED') AND id>? ORDER BY id LIMIT ?",
-        (after, limit),
+        f"SELECT * FROM action_queue WHERE status IN ({marks(OPEN)}) AND id>? ORDER BY id LIMIT ?",
+        (*OPEN, after, limit),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -151,11 +159,11 @@ def set_mode(con: sqlite3.Connection, mode: str) -> bool:
     assert mode in ("ACTIVE", "AWAY", "PAUSED"), f"bad mode: {mode}"
     with con:
         cur = con.execute(
-            """UPDATE system_state SET mode=?, away_automatic=0, updated_at=datetime('now') WHERE id=1
+            f"""UPDATE system_state SET mode=?, away_automatic=0, updated_at=datetime('now') WHERE id=1
                AND (?='PAUSED' OR (mode!='PAUSED' AND NOT EXISTS (
-                 SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN')
+                 SELECT 1 FROM action_queue WHERE status IN ({marks(UNRESOLVED)})
                )))""",
-            (mode, mode),
+            (mode, mode, *UNRESOLVED),
         )
     return cur.rowcount == 1
 

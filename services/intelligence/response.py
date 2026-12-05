@@ -87,8 +87,8 @@ def draft(goal: str, excerpts: dict[str, str], cfg: dict) -> Decision | None:
     if sum(map(len, excerpts.values())) > MAX_EXCERPT + 2000:
         return None
     try:
-        system = SYSTEM + "\n\n" + drafter._load("sharp_peer.md")
-        samples = drafter._examples(drafter._load("persona_examples.md"))[:5]
+        system = SYSTEM + "\n\n" + drafter.load_prompt("sharp_peer.md")
+        samples = drafter.quoted_examples(drafter.load_prompt("persona_examples.md"))[:5]
     except OSError:
         return None
     prompt = drafter.fenced_data("Editorial context", {"goal": goal, "excerpts": excerpts})

@@ -15,12 +15,14 @@ from collections import deque
 from datetime import datetime, timezone
 
 from services.common.config import ROOT
+from services.common.locks import AUDIT_LOCK, DISCOVERY_LOCK, file_lock
 
 COMMANDS = {
     "discovery": ("Discovery + drafting cycle", ["-m", "services.worker.main", "--once"]),
     "discovery_only": ("Discovery only (no drafting)", ["-m", "services.worker.main", "--discovery-only", "--once"]),
     "audit": ("Audit pass", ["-m", "services.auditor.main"]),
 }
+PASS_LOCKS = {"discovery": DISCOVERY_LOCK, "discovery_only": DISCOVERY_LOCK, "audit": AUDIT_LOCK}
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
 
@@ -39,9 +41,16 @@ def _pump(job: dict, proc: subprocess.Popen) -> None:
 def start(name: str) -> dict:
     label, args = COMMANDS[name]
     with _lock:
-        job = _jobs.get(name)
-        if job and job["exit_code"] is None:
-            raise RuntimeError(f"{label} is already running")
+        pass_lock = PASS_LOCKS.get(name)
+        for other, job in _jobs.items():
+            same_pass = pass_lock is not None and pass_lock == PASS_LOCKS.get(other)
+            if job["exit_code"] is None and (other == name or same_pass):
+                raise RuntimeError(f"{job['label']} is already running")
+        if pass_lock is not None:
+            # Give the dashboard immediate feedback. The child takes the authoritative lock.
+            with file_lock(pass_lock) as available:
+                if not available:
+                    raise RuntimeError(f"{label}: another pass is already running")
         proc = subprocess.Popen([sys.executable, *args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
         job = _jobs[name] = {"name": name, "label": label, "started_at": _now(), "finished_at": None,

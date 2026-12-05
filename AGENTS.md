@@ -16,11 +16,15 @@ scheduler disposes. One operator, one machine, one SQLite database.
   unverified scaffold).
 - `services/auditor` — visibility + reach audits, outcome sampling, breakers, and
   learning (persona refresh, strategy bandit). Read-only.
+- `services/operator/controls.py` — pause, kill switch, resume, mode, reconcile, and
+  ID checks shared by the bot, dashboard, and assistant. Queue status lists live in
+  `queue_ops` (`OPEN`, `APPROVABLE`, `HOLDABLE`, `UNRESOLVED`).
 - `services/operator/assistant.py` — plain-words commands: the LLM proposes allow-listed
   steps, the operator confirms, the usual handlers run; plans persist in `command_plans`.
 - `services/dashboard` — local desktop console (127.0.0.1, install token in
-  `data/dashboard_token`). Same
-  powers as the bot; changes queue/state rows only and never dispatches.
+  `data/dashboard_token`). Same powers as the bot; changes queue/state rows only and
+  never dispatches. `main.py` HTTP, `read.py` read models, `actions.py` mutations,
+  `static/js/` one classic script per view.
 - `services/intelligence` — scoring, drafting, gate. `services/common` — shared
   config and db helpers.
 - `config/` — `settings.yaml`, the dashboard's gitignored `settings.local.yaml`
@@ -38,10 +42,11 @@ Lifecycle: discover → draft + gate → human review → schedule → execute �
 
 Offline test suite — run after any change:
 
-    for t in tests/test_*.py; do python "$t" || break; done
+    for t in tests/test_*.py; do python "$t" || exit 1; done
 
-Focused suites: `test_ingest`, `test_gate`, `test_scheduler`, `test_auditor`,
-`test_dashboard`, `test_assistant` (plain-words commands), `test_phase3` (Telegram review), `test_executor`.
+Run one focused suite with `python tests/test_<area>.py`. List the current suites
+with `ls tests/test_*.py`. Run the dashboard JavaScript tests with
+`node --test tests/*.cjs`. CI runs both suites.
 
 ## Invariants (non-negotiable)
 

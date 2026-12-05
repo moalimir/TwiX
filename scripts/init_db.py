@@ -166,6 +166,11 @@ CREATE INDEX IF NOT EXISTS idx_queue_status   ON action_queue(status);
 CREATE INDEX IF NOT EXISTS idx_plans_status   ON command_plans(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_release_at);
 CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_target ON execution_ledger(target_tweet_id);
+CREATE INDEX IF NOT EXISTS idx_queue_target ON action_queue(target_tweet_id);
+CREATE INDEX IF NOT EXISTS idx_audit_sampled ON audit_log(sampled_at);
+CREATE INDEX IF NOT EXISTS idx_audit_kind_id ON audit_log(kind, id);
+CREATE INDEX IF NOT EXISTS idx_posts_posted ON discovered_posts(datetime(posted_at));
 CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
 CREATE INDEX IF NOT EXISTS idx_queue_sched    ON action_queue(status, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_queue_strategy ON action_queue(strategy);
@@ -214,7 +219,7 @@ def init(db_path: Path = DB_PATH) -> None:
         con.close()
 
 
-def self_check(db_path: Path = DB_PATH) -> None:
+def self_check(db_path: Path = DB_PATH) -> list[str]:
     """Assert the schema is sound. Raises AssertionError on failure."""
     con = sqlite3.connect(db_path)
     try:
@@ -255,14 +260,14 @@ def self_check(db_path: Path = DB_PATH) -> None:
         con.execute("DELETE FROM action_queue WHERE target_tweet_id = '__selfcheck__'")
         con.commit()
         assert dup_rejected, "UNIQUE(action_type, target_tweet_id) not enforced"
+        return sorted(t for t in tables if not t.startswith("sqlite_"))
     finally:
         con.close()
 
 
 if __name__ == "__main__":
     init()
-    self_check()
+    tables = self_check()
     print(f"OK  state.db ready at {DB_PATH}")
-    print("    tables: discovered_posts, candidates, action_queue, "
-          "execution_ledger, system_state, audit_log, outcomes")
+    print("    tables: " + ", ".join(tables))
     print("    WAL on, singleton system_state present, idempotency constraint verified")

@@ -1,0 +1,11 @@
+[Unit]
+Description=TwiX local dashboard
+
+[Service]
+WorkingDirectory=%h/.local/share/twix
+ExecStart="%h/.local/share/twix/.venv/bin/python" -m services.dashboard.main
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

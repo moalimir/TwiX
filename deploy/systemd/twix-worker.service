@@ -5,9 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Adjust WorkingDirectory to the repo path on the host.
-WorkingDirectory=%h/TwiX
-ExecStart=/usr/bin/env python3 -m services.worker.main
+WorkingDirectory=%h/.local/share/twix
+ExecStart="%h/.local/share/twix/.venv/bin/python" -m services.worker.main
 Restart=always
 RestartSec=10
 

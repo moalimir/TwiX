@@ -75,9 +75,28 @@ def test_existing_schema(tmp: Path) -> None:
     con.close()
 
 
+def test_self_check_rejects_missing_unique(tmp: Path) -> None:
+    path = tmp / "state.db"
+    init_db.init(path)
+    con = sqlite3.connect(path)
+    # CREATE TABLE ... AS SELECT keeps the columns but drops the UNIQUE constraint.
+    con.executescript("ALTER TABLE action_queue RENAME TO old_queue;"
+                      "CREATE TABLE action_queue AS SELECT * FROM old_queue;"
+                      "DROP TABLE old_queue;")
+    con.close()
+    try:
+        init_db.self_check(path)
+    except AssertionError as exc:
+        assert "not enforced" in str(exc)
+    else:
+        raise AssertionError("self_check accepted a queue without UNIQUE(action_type, target_tweet_id)")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         test_fresh_schema(Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_self_check_rejects_missing_unique(Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_existing_schema(Path(directory))
     print("phase 1 schema tests passed")

@@ -1,5 +1,7 @@
 """twix-auditor: visibility + reach audits, outcome sampling, non-execution
-breakers, and persona/bandit learning. Read-only (burner); trips breakers only.
+breakers, and persona/bandit learning. Reads X only through burners and never
+writes to X. Locally it trips breakers, marks stale assistant plans INTERRUPTED,
+and prunes old history rows when audit.history_days is set.
 
 Run on a timer:  python -m services.auditor.main        (single pass)
 Dev loop:        python -m services.auditor.main --loop
@@ -11,11 +13,12 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from services.auditor import audit, learn
+from services.auditor import audit, history, learn
 from services.common.config import settings
 from services.common.db import connect
+from services.common.locks import AUDIT_LOCK, file_lock
 from services.common.transport import failure_reason
-from services.operator import scheduler
+from services.operator import assistant, scheduler
 from services.worker.ingest import make_api
 
 log = logging.getLogger("twix.auditor")
@@ -62,7 +65,10 @@ async def run_once(cfg: dict) -> None:
                 audit.record_audit(con, "audit_health", "failed", datetime.now(timezone.utc))
             _maybe_trip(con, failure_reason(exc) or "burner_unavailable")
             return
-        await run_pass(api, con, cfg, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        await run_pass(api, con, cfg, now)
+        assistant.recover(con, datetime.now(timezone.utc))
+        history.prune(con, cfg.get("audit", {}).get("history_days"), now)
     except Exception as exc:
         log.error("Audit pass failed (%s)", type(exc).__name__)
     finally:
@@ -72,7 +78,13 @@ async def run_once(cfg: dict) -> None:
 async def run(loop: bool) -> None:
     cfg = settings()
     while True:
-        await run_once(cfg)
+        with file_lock(AUDIT_LOCK) as acquired:
+            if acquired:
+                await run_once(cfg)
+            elif not loop:
+                raise SystemExit("An audit pass is already running")
+            else:
+                log.info("Skipping audit: another pass is running")
         if not loop:
             return
         await asyncio.sleep(900)  # matches the systemd timer

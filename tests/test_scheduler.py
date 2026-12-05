@@ -58,6 +58,16 @@ def _ledger(con, action_type, mins_ago):
     con.commit()
 
 
+def test_invalid_saved_hours_pause_dispatch(tmp_path):
+    con = _con(tmp_path)
+    _add(con)
+    cfg = {**CFG, "mode": {"waking_hours": [24, 24]}}
+    assert scheduler.dispatch_one(con, cfg, None, NOW)["status"] == "invalid_waking_hours"
+    assert tuple(con.execute("SELECT mode, breaker_reason FROM system_state").fetchone()) == ("PAUSED", "invalid_waking_hours")
+    assert con.execute("SELECT status FROM action_queue").fetchone()[0] == "APPROVED"
+    assert con.execute("SELECT result FROM audit_log WHERE kind='breaker'").fetchone()[0] == "invalid_waking_hours"
+
+
 def test_expire_overdue(tmp_path: Path):
     con = _con(tmp_path)
     _add(con, status="PENDING_REVIEW", expires_at=PAST)
@@ -285,7 +295,7 @@ def test_stats(tmp_path: Path):
 
 if __name__ == "__main__":
     import tempfile
-    for fn in (test_expire_overdue, test_promote_tier2_gated, test_caps,
+    for fn in (test_invalid_saved_hours_pause_dispatch, test_expire_overdue, test_promote_tier2_gated, test_caps,
                test_auto_release_rechecks_away_threshold_and_switch, test_dispatch_dry_run,
                test_dispatch_live_success, test_dispatch_error_trips_breaker, test_failed_ledger_commit_never_replays_send,
                test_restart_recovers_claim_and_serializes_dispatch, test_ambiguous_results_pause_for_reconciliation,

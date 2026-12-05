@@ -190,6 +190,33 @@ def test_stop_commands_run_while_plan_waits_for_draft_lock(tmp_path):
             asyncio.run(run(command, plan_action))
 
 
+def test_high_risk_plan_requires_second_button(tmp_path):
+    from test_phase3 import _con, _connector
+    with closing(_con(tmp_path)) as con, con:
+        con.execute("""INSERT INTO command_plans(source,request,status,steps)
+            VALUES ('telegram','pause','PROPOSED','[{"command":"pause","args":{},"risk":"high"}]')""")
+
+    async def run():
+        query = Obj(data="plan:run:1", message=Obj(reply_markup=None), answer=AsyncMock(), edit_message_text=AsyncMock())
+        update = Obj(callback_query=query, effective_chat=Obj(id=7, type="private"), effective_user=Obj(id=7))
+        context = Obj(application=Obj(bot_data={"cfg": {}, "draft_lock": asyncio.Lock()}))
+        await bot.on_plan_button(update, context)
+        markup = query.edit_message_text.await_args.kwargs["reply_markup"]
+        assert markup.inline_keyboard[0][0].callback_data == "plan:confirm:1"
+        query.data = "plan:confirm:1"
+        await bot.on_plan_button(update, context)
+        with closing(connect()) as con:
+            assert con.execute("SELECT status FROM command_plans").fetchone()[0] == "PROPOSED"
+        query.message.reply_markup = markup
+        await bot.on_plan_button(update, context)
+        with closing(connect()) as con:
+            assert con.execute("SELECT status FROM command_plans").fetchone()[0] == "DONE"
+
+    connect = _connector(tmp_path)
+    with patch.object(bot, "connect", side_effect=connect), patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "7"}):
+        asyncio.run(run())
+
+
 def test_operator_logs_hide_transport_urls_and_exception_tokens():
     async def run():
         url = f"https://api.telegram.org/bot{TOKEN}/getUpdates"
@@ -228,5 +255,7 @@ if __name__ == "__main__":
     test_operator_commands_require_the_private_chat_and_its_sender()
     with tempfile.TemporaryDirectory() as d:
         test_stop_commands_run_while_plan_waits_for_draft_lock(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_high_risk_plan_requires_second_button(Path(d))
     test_operator_logs_hide_transport_urls_and_exception_tokens()
     print("all operator startup tests passed")

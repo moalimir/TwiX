@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -67,6 +68,47 @@ def test_read_only_runs_at_once_and_changes_wait(tmp: Path) -> None:
         raise AssertionError("confirmed twice")
     except assistant.Conflict:
         pass
+
+
+def test_planning_routes_private_prompt(tmp: Path) -> None:
+    con, cfg = _db(tmp), _cfg()
+    queue_ops.enqueue_manual(con, "unpublished queue marker")
+    result = {"content": '{"clarify":"Which item?"}'}
+    with patch.dict(os.environ, {"OLLAMA_HOST": "http://localhost:11434"}), patch("httpx.post") as post:
+        post.return_value.json.return_value = {"message": result, "choices": [{"message": result}]}
+        for seed, opt_in, model in ((None, False, "llama3.1"), ("local-seed", False, "local-seed"),
+                                    (None, True, cfg["llm"]["model"])):
+            cfg["llm"]["local_ideation_model"] = seed
+            cfg["assistant"]["hosted_planning"] = opt_in
+            plan = assistant.propose(con, cfg, "private request marker", "dashboard", NOW)
+            url = post.call_args.args[0]
+            assert url == (cfg["llm"]["gateway_url"] + "/chat/completions" if opt_in else "http://localhost:11434/api/chat")
+            body = post.call_args.kwargs["json"]
+            assert body["model"] == plan["model"] == model
+            assert all(marker in body["messages"][-1]["content"] for marker in ("private request marker", "unpublished queue marker"))
+        cfg["llm"]["hosted_public_prompts"] = False
+        post.reset_mock()
+        assert assistant.propose(con, cfg, "private", "telegram", NOW)["status"] == "FAILED"
+        post.assert_not_called()
+
+
+def test_recovery_during_long_step(tmp: Path) -> None:
+    con, cfg = _db(tmp), _cfg()
+    for command in ("status", "draft"):
+        def slow_step(*_):
+            with closing_con(tmp / "state.db") as observer:
+                assistant.recover(observer, NOW + timedelta(hours=1))
+                row = observer.execute("SELECT status FROM command_plans ORDER BY id DESC LIMIT 1").fetchone()
+                assert row["status"] == "RUNNING"
+            return True, "complete"
+
+        args = {"topic": "a topic"} if command == "draft" else {}
+        with patch.object(assistant, "_execute", side_effect=slow_step):
+            plan = assistant.propose(con, cfg, command, "telegram", NOW,
+                                     _model({"steps": [{"command": command, "args": args}]}))
+            if plan["needs_confirm"]:
+                plan = assistant.confirm(con, cfg, plan["id"], NOW)
+        assert plan["status"] == "DONE" and not any("Stopped before finishing" in a["text"] for a in plan["alerts"])
 
 
 def test_refusals_fail_closed(tmp: Path) -> None:
@@ -157,6 +199,57 @@ def test_expiry_crash_recovery_and_step_errors(tmp: Path) -> None:
     assert after["status"] == "INTERRUPTED" and after["alerts"][-1]["level"] == "danger"
 
 
+def test_transitions_screening_and_idle_listing(tmp: Path):
+    from test_gate import _embeddings, _screen
+    from services.intelligence import gate
+
+    con, cfg = _db(tmp), _cfg()
+    qid = queue_ops.enqueue_manual(con, "original")
+    def propose(command, args):
+        return assistant.propose(con, cfg, "write about caching", "dashboard", NOW,
+                                 _model({"steps": [{"command": command, "args": args}]}))
+
+    for status, action in (("AUTO_RELEASED", "approve"), ("HELD", "hold")):
+        with con:
+            con.execute("UPDATE action_queue SET status=? WHERE id=?", (status, qid))
+        assert propose(action, {"id": qid})["status"] == "REFUSED"
+
+    with con:
+        con.execute("UPDATE action_queue SET status='AUTO_RELEASED' WHERE id=?", (qid,))
+    steps = [{"command": name, "args": {"id": qid}} for name in ("hold", "approve")]
+    plan = assistant.propose(con, cfg, "hold then approve", "telegram", NOW, _model({"steps": steps}))
+    assert plan["status"] == "PROPOSED"
+    assert assistant.confirm(con, cfg, plan["id"], NOW)["status"] == "DONE"
+    with con:
+        con.execute("UPDATE action_queue SET status='HELD' WHERE id=?", (qid,))
+
+    for action, args, injected, expected in (
+        ("post", {"text": "a" * 281}, False, "FAILED"),
+        ("post", {"text": "A useful detail about caching."}, False, "DONE"),
+        ("edit", {"id": qid, "text": "A rewritten detail."}, True, "FAILED"),
+        ("edit", {"id": qid, "text": "A rewritten detail."}, False, "DONE"),
+    ):
+        plan = propose(action, args)
+        with patch.object(gate, "embed", _embeddings), patch.object(gate.critic, "screen", return_value=_screen(injected=injected)):
+            assert assistant.confirm(con, cfg, plan["id"], NOW)["status"] == expected
+        if injected:
+            assert con.execute("SELECT content FROM action_queue WHERE id=?", (qid,)).fetchone()[0] == "original"
+    assert con.execute("SELECT COUNT(*) FROM action_queue").fetchone()[0] == 2
+
+    # Legacy runs whose start was never written still recover once abandoned.
+    with con:
+        con.execute("INSERT INTO command_plans(source, request, status, created_at) VALUES ('telegram','old','RUNNING','2000-01-01')")
+    assistant.recover(con, NOW)
+    with con:
+        con.execute("INSERT INTO command_plans(source, request, status, expires_at) "
+                    "VALUES ('telegram','overdue','PROPOSED','2000-01-01')")
+    con.execute("PRAGMA query_only=ON")
+    expired, interrupted = assistant.recent(con)[:2]
+    assert expired["status"] == "EXPIRED" and not expired["needs_confirm"]
+    assert interrupted["status"] == "INTERRUPTED"
+    assert assistant.view(con, expired["id"])["status"] == "PROPOSED"
+
+
 def test_dashboard_routes(tmp: Path) -> None:
     sys.path.insert(0, str(ROOT / "tests"))
     from test_dashboard import TOKEN, _call
@@ -195,7 +288,7 @@ def closing_con(db: Path):
 if __name__ == "__main__":
     for test in (test_read_only_runs_at_once_and_changes_wait, test_refusals_fail_closed,
                  test_safety_alerts_and_pinned_approval, test_expiry_crash_recovery_and_step_errors,
-                 test_dashboard_routes):
+                 test_planning_routes_private_prompt, test_recovery_during_long_step, test_transitions_screening_and_idle_listing, test_dashboard_routes):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))
     print("assistant tests passed")

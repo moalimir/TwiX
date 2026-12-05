@@ -10,6 +10,8 @@ import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from services.operator.timing import validate_waking_hours
+
 HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 
 # (dotted path, kind, label, help, bounds or options)
@@ -34,7 +36,7 @@ FIELDS = [
         ("candidates.ff_ratio_range", "float_pair", "Following/follower ratio", None, (0, 100)),
     ]),
     ("Schedule", [
-        ("mode.waking_hours", "int_pair", "Waking hours", "Local hours the scheduler may execute.", (0, 24)),
+        ("mode.waking_hours", "int_pair", "Waking hours", "Local start (0–23) and end (0–24). Overnight windows wrap past midnight. Equal hours allow all day.", (0, 24)),
         ("mode.timezone", "zone?", "Time zone", "IANA name, e.g. Europe/Berlin. Empty uses system time.", None),
         ("mode.away_after_hours", "int", "Auto-Away after idle (h)", None, (1, 720)),
         ("execution.scheduler_tick_minutes", "int_pair", "Scheduler tick (min)", "Jittered range.", (1, 60)),
@@ -95,6 +97,7 @@ FIELDS = [
     ]),
     ("Assistant", [
         ("assistant.enabled", "bool", "Plain-words commands", "Describe what you want; the model proposes allow-listed commands.", None),
+        ("assistant.hosted_planning", "bool", "Allow hosted planning", "Share Ask requests and open queue text with the configured provider. Off uses local Ollama.", None),
         ("assistant.confirm_minutes", "int", "Confirm window (min)", "Unconfirmed plans expire after this.", (1, 120)),
         ("assistant.max_steps", "int", "Max steps per plan", "Longer plans are refused.", (1, 20)),
     ]),
@@ -214,6 +217,9 @@ def clean(path: str, value):
             raise ValueError("needs two numbers")
         cast = float if kind == "float_pair" else int
         pair = [_number(v, cast, *bounds) for v in value]
+        if path == "mode.waking_hours":
+            validate_waking_hours(pair)
+            return pair
         if kind == "ratio" and sum(pair) != 100:
             raise ValueError("must add up to 100")
         if kind != "ratio" and pair[0] > pair[1]:

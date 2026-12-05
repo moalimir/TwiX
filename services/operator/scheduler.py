@@ -15,7 +15,7 @@ from services.common.db import audit_healthy
 from services.operator.executor import (
     WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled, media_upload_ready,
 )
-from services.operator.queue_ops import parse_queue_time, propose_due_unfollow, relationship_ready
+from services.operator.queue_ops import UNRESOLVED, marks, parse_queue_time, propose_due_unfollow, relationship_ready
 from services.operator.timing import audience_hour, effective_mode, evergreen, local_time, veto_deadline, waking_hour
 
 log = logging.getLogger("twix.operator.scheduler")
@@ -57,11 +57,11 @@ def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
     if visibility_unresolved(con):
         return False
     cur = con.execute(
-        """UPDATE system_state SET mode=?, away_automatic=0, breaker_reason=NULL, updated_at=datetime('now')
+        f"""UPDATE system_state SET mode=?, away_automatic=0, breaker_reason=NULL, updated_at=datetime('now')
            WHERE id=1 AND NOT EXISTS (
-             SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN')
+             SELECT 1 FROM action_queue WHERE status IN ({marks(UNRESOLVED)})
            )""",
-        (mode,),
+        (mode, *UNRESOLVED),
     )
     return cur.rowcount == 1
 
@@ -247,13 +247,18 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         if mode == "AWAY":
             con.execute("UPDATE system_state SET mode='AWAY', away_automatic=1 WHERE id=1 AND mode='ACTIVE'")
         if con.execute(
-            "SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') LIMIT 1"
+            f"SELECT 1 FROM action_queue WHERE status IN ({marks(UNRESOLVED)}) LIMIT 1", UNRESOLVED
         ).fetchone():
             return {"status": "execution_pending"}
 
         expire_overdue(con, now)
         hour = local_time(now, cfg).hour
-        if not waking_hour(hour, cfg):
+        try:
+            awake = waking_hour(hour, cfg)
+        except ValueError:
+            trip(con, "invalid_waking_hours")
+            return {"status": "invalid_waking_hours"}
+        if not awake:
             return {"status": "outside_waking_hours"}
         propose_due_unfollow(con, now)
         next_dispatch, last_evergreen = con.execute(

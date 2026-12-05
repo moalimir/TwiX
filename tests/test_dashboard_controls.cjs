@@ -4,7 +4,10 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const app = fs.readFileSync(path.join(__dirname, "../services/dashboard/static/app.js"), "utf8");
+// Load the dashboard scripts in the order index.html runs them, as one program.
+const staticDir = path.join(__dirname, "../services/dashboard/static");
+const app = [...fs.readFileSync(path.join(staticDir, "index.html"), "utf8").matchAll(/<script src="\/(js\/[a-z]+\.js)"/g)]
+  .map(([, file]) => fs.readFileSync(path.join(staticDir, file), "utf8")).join("\n");
 
 for (const [action, stopButton, endpoint] of [
   ['act("/api/compose/draft", {})', "btn-pause", "/api/control/pause"],
@@ -53,3 +56,30 @@ for (const [action, stopButton, endpoint] of [
     await resume;
   });
 }
+
+test("high-risk plan sends a confirmation only after the second prompt is accepted", () => {
+  const buttons = [];
+  const requests = [];
+  const context = vm.createContext({
+    buttons, requests, confirm: () => false, URLSearchParams, location: { hash: "" },
+    window: { addEventListener() {} }, localStorage: { getItem() {} }, setInterval() {},
+    document: { addEventListener() {}, querySelectorAll: () => [], getElementById: () => ({ addEventListener() {} }) },
+  });
+  vm.runInContext(app + `
+    function render() {}
+    function renderAlertsButton() {}
+    async function refresh() {}
+    async function askRun(path) { requests.push(path); }
+    function h(tag, attrs, ...children) {
+      if (tag === "button") buttons.push(attrs.onclick);
+      return children;
+    }
+    planCard({ id: 7, steps: [{ command: "resume", risk: "high", args: {} }], results: [], alerts: [],
+               status: "PROPOSED", needs_confirm: true }, true);
+  `, context);
+  buttons[0]({});
+  assert.deepEqual(requests, []);
+  context.confirm = () => true;
+  buttons[0]({});
+  assert.deepEqual(requests, ["/api/assistant/7/confirm"]);
+});

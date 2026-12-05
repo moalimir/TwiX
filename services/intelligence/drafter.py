@@ -20,7 +20,7 @@ class Draft:
     parts: tuple[str, ...]
 
 
-def _load(name: str) -> str:
+def load_prompt(name: str) -> str:
     return (PROMPTS / name).read_text(encoding="utf-8")
 
 
@@ -49,7 +49,7 @@ def fenced_data(label: str, value: object) -> str:
     return f"{label}\n<<<THREAD\n{data}\nTHREAD>>>"
 
 
-def _examples(markdown: str) -> list[str]:
+def quoted_examples(markdown: str) -> list[str]:
     examples = []
     markdown = re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL)
     for block in re.findall(r"^>.*(?:\n>.*)*", markdown, flags=re.MULTILINE):
@@ -61,14 +61,14 @@ def _examples(markdown: str) -> list[str]:
 
 def build_prompt(row: dict) -> str | None:
     try:
-        samples = _examples(_load("persona_examples.md"))[:5]
+        samples = quoted_examples(load_prompt("persona_examples.md"))[:5]
         if len(samples) < 3:
             log.warning("draft skipped: add at least three distinct operator samples as "
                         "Markdown blockquotes in config/prompts/persona_examples.md")
             return None
         learned = PROMPTS / "persona_learned.md"
         if len(samples) < 5 and learned.is_file():
-            for sample in _examples(_load("persona_learned.md")):
+            for sample in quoted_examples(load_prompt("persona_learned.md")):
                 if sample not in samples:
                     samples.append(sample)
                 if len(samples) == 5:
@@ -130,7 +130,7 @@ def draft(row: dict, cfg: dict) -> list[Draft]:
     if prompt is None:
         return []
     # Overlay the matching voice profile when present (post voice for originals, Sharp Peer for replies/quotes).
-    system = _load("drafter.md")
+    system = load_prompt("drafter.md")
     voice = PROMPTS / ("post_voice.md" if row.get("source") in ("ideation", "sourced") else "sharp_peer.md")
     if voice.is_file():
         system = system + "\n\n" + voice.read_text(encoding="utf-8")

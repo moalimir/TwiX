@@ -10,11 +10,10 @@ from math import ceil
 from services.common.db import connect
 from services.operator.executor import media_upload_ready
 from services.operator.media import post_paths
-from services.operator.queue_ops import draft_revision, parse_queue_time
+from services.operator.queue_ops import APPROVABLE, HOLDABLE, OPEN, draft_revision, parse_queue_time
 from services.operator.timing import effective_mode, local_time, veto_deadline, waking_hour
 
 log = logging.getLogger("twix.operator.review")
-OPEN = ("PENDING_REVIEW", "HELD", "AUTO_RELEASED")
 CARD_CONTENT_LIMIT = 1800
 
 
@@ -22,7 +21,7 @@ def review_chat_id() -> str | None:
     return os.environ.get("TELEGRAM_CHAT_ID") or None
 
 
-def _runtime(con, cfg, now):
+def release_state(con, cfg, now):
     enabled = con.execute("SELECT auto_release_enabled FROM system_state WHERE id=1").fetchone()[0]
     return bool(enabled), effective_mode(con, now, cfg)
 
@@ -95,14 +94,14 @@ def controls(row):
         return None
     qid = row["id"]
     buttons = []
-    if (row["action_type"] != "thread" and row["status"] != "AUTO_RELEASED"
+    if (row["action_type"] != "thread" and row["status"] in APPROVABLE
             and len(row["content"] or "") <= CARD_CONTENT_LIMIT):
         revision = draft_revision(row["content"], row.get("media_paths"))
         buttons.append(InlineKeyboardButton("Approve", callback_data=f"approve:{qid}:{revision}"))
     if row["content"] is not None:
         buttons.append(InlineKeyboardButton("Edit", callback_data=f"edit:{qid}"))
     options = [InlineKeyboardButton("Drop", callback_data=f"drop:{qid}")]
-    if row["status"] != "HELD":
+    if row["status"] in HOLDABLE:
         options.insert(0, InlineKeyboardButton("Hold", callback_data=f"hold:{qid}"))
     return InlineKeyboardMarkup([buttons, options] if buttons else [options])
 
@@ -123,7 +122,7 @@ def save_receipt(con, qid, chat_id, message_id, timestamp, text, closed=False):
 async def show_card(con, telegram_bot, chat_id, row, cfg, now=None):
     fixed_time = now
     now = now or datetime.now(timezone.utc)
-    text = card_text(row, cfg, now, _runtime(con, cfg, now))
+    text = card_text(row, cfg, now, release_state(con, cfg, now))
     message = await telegram_bot.send_message(chat_id=chat_id, text=text, reply_markup=controls(row))
     delivered = fixed_time or datetime.now(timezone.utc)
     save_receipt(con, row["id"], chat_id, message.message_id, delivered.isoformat(), text,
@@ -152,7 +151,7 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
     fixed_time = now
     now = now or datetime.now(timezone.utc)
     with closing(connect()) as con:
-        runtime = _runtime(con, cfg, now)
+        runtime = release_state(con, cfg, now)
         rows = [dict(row) for row in con.execute(
             """SELECT q.*, c.action_id AS has_receipt, c.message_id, c.delivered_at, c.rendered
                FROM action_queue q LEFT JOIN review_cards c ON c.action_id=q.id AND c.chat_id=?

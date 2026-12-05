@@ -74,7 +74,8 @@ python -m services.auditor.main --loop        # audits, breakers, learning
 Offline test suite (no network, no X, no LLM):
 
 ```bash
-for t in tests/test_*.py; do python "$t" || break; done
+for t in tests/test_*.py; do python "$t" || exit 1; done
+node --test tests/*.cjs
 ```
 
 ## Model routing
@@ -87,7 +88,7 @@ reasoning effort per kind of work in `llm.gateway_tasks`:
 | --- | --- | --- | --- |
 | `draft` | `cx/gpt-6-luna` | high | writing quality matters most |
 | `screen`, `critic` | `cx/gpt-6-luna` | medium | structured checks |
-| `assistant` | `cx/gpt-6-luna` | medium | plain-words commands |
+| `assistant` | `cx/gpt-6-luna` | medium | plain-words commands with hosted planning enabled |
 | `response` | `cx/gpt-6.1-terra` | medium | hard calls: respond, stay silent, or ask |
 
 Overrides apply only on the gateway; Ollama keeps its local model. All of these
@@ -118,8 +119,11 @@ python -m services.dashboard.main --open   # or --port 8787 without opening a br
 ```
 
 Open the printed `http://127.0.0.1:8787/#token=…` URL once; the browser keeps the
-token. The token persists in `data/dashboard_token` (mode 0600); pass `--new-token`
-to rotate it. The console can do everything the Telegram bot does:
+token, so later visits need only `http://127.0.0.1:8787`. The token persists in
+`data/dashboard_token` (mode 0600); pass `--new-token` to rotate it. When the
+dashboard runs as a service, it prints the URL without the token so the token never
+lands in a log; open it from the checkout with
+`open "http://127.0.0.1:8787/#token=$(cat data/dashboard_token)"`. The console can do everything the Telegram bot does:
 
 - **Overview:** mode, breaker, rolling caps, queue counts, expiring items, setup notices.
 - **Ask:** describe what you want in plain words. Read-only questions answer at
@@ -156,7 +160,12 @@ Type what you want in the dashboard's **Ask** view or send `/ask <text>` in
 Telegram: "hold every reply older than an hour", "queue a post about prefix
 caching for 9am tomorrow", "what's the status?".
 
-1. The model (gateway task `assistant`) turns the request into steps from a fixed
+Ask uses local Ollama by default. For a hosted setup, install the model named in
+`llm.local_ideation_model` (default fallback `llama3.1`), or explicitly enable
+`assistant.hosted_planning` to share your request and open queue excerpts with
+the configured provider.
+
+1. The model turns the request into steps from a fixed
    allow-list: `status`, `queue`, `stats`, `pause`, `killswitch`, `resume`, `mode`,
    `post`, `draft`, `approve`, `hold`, `drop`, `edit`. No SQL, shell, files, or
    executor.
@@ -374,10 +383,36 @@ queue schema before restarting the services.
 The [implementation plan](docs/IMPLEMENTATION_PLAN.md) tracks offline checks
 and remaining operator acceptance work.
 
+## User services
+
+Create the virtual environment and initialize the schema in the checkout first.
+On Linux, point the user units at the checkout using a stable symlink. From the
+repository root, run:
+
+```sh
+mkdir -p ~/.local/share ~/.config/systemd/user
+ln -s "$PWD" ~/.local/share/twix
+cp deploy/systemd/* ~/.config/systemd/user/
+systemctl --user daemon-reload
+```
+
+Start the services you want by name, e.g. `systemctl --user start twix-dashboard.service`.
+Use `twix-auditor.timer` for periodic audits. On macOS, generate launch agents
+with `python deploy/launchd/render.py ~/Library/LaunchAgents`. Load each desired
+agent with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.twix.dashboard.plist`,
+substituting the service name. Regenerate the plists if the checkout moves.
+
+## History retention
+
+Set `audit.history_days` to an integer of at least 30 to enable cleanup during
+audit passes. The default `null` keeps existing history. Each pass removes up
+to 500 old rows per table from unreferenced discoveries, routine audit events
+and terminal plans. Breaker events, the latest event of each kind, queue and
+ledger evidence, active plans and the highest plan ID are retained. Run
+`python scripts/init_db.py` after updating to install the discovery and retention indexes.
+
 ## Notes
 
-- **macOS dev:** run services directly (`python -m services.<name>.main`); the
-  `deploy/systemd` units are for a Linux home server (macOS uses launchd).
 - Auto-release is OFF by default (`system_state.auto_release_enabled = 0`). Keep it
   off until draft quality and reply visibility are validated.
 - The XActions adapter setting is an unverified scaffold. The live rollout

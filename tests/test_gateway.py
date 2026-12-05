@@ -70,6 +70,19 @@ class GatewayTests(unittest.TestCase):
             llm.complete("p", GATEWAY_CFG)
         self.assertEqual(fake.calls[0][1]["headers"], {"Authorization": "Bearer secret"})
 
+    def test_health_lists_missing_task_models(self):
+        from services.operator import health
+
+        cfg = {"llm": {**GATEWAY_CFG["llm"], "critic_model": "quality",
+                       "gateway_tasks": {"response": {"model": "judgment"}}}}
+        def models(url, headers):
+            return {"data": [{"id": GATEWAY_CFG["llm"]["model"]}]}
+
+        with patch.dict(os.environ, {"LLM_GATEWAY_API_KEY": "test"}):
+            result = health._chat_probe(cfg, get=models)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["detail"], "Missing models: judgment, quality")
+
     def test_gateway_tasks_pick_model_and_effort(self):
         cfg = {"llm": {**GATEWAY_CFG["llm"], "gateway_tasks": {
             "draft": {"effort": "high"}, "response": {"model": "terra", "effort": "medium"},

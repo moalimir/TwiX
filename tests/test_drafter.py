@@ -18,7 +18,7 @@ class DrafterTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.prompts = Path(tmp.name)
-        self.system = drafter._load("drafter.md")
+        self.system = drafter.load_prompt("drafter.md")
         (self.prompts / "drafter.md").write_text(self.system)
         self.persona = self.prompts / "persona_examples.md"
         self.persona.write_text("<!-- legacy example label -->\n> sample one\n\n"

@@ -98,6 +98,7 @@ content:                           # Telegram-submitted / scheduled originals
 
 assistant:                         # plain-words operator commands (dashboard Ask, Telegram /ask)
   enabled: true                    # read-only steps run at once; every other step waits for a confirm
+  hosted_planning: false           # opt in to sharing Ask requests and open queue text with the configured provider
   confirm_minutes: 10              # unconfirmed plans expire
   max_steps: 8                     # longer plans are refused, not trimmed
 
@@ -124,6 +125,7 @@ growth:                        # dynamic, algorithm-aligned growth engine
     - warm_then_follow
 
 audit:
+  history_days: null           # opt in to pruning eligible history after at least 30 days
   visibility_per_day: 2
   reach_sample_minutes: 60     # engagement sample age after posting
   reach_zero_run: 3            # N consecutive zero-engagement replies trips the reach breaker

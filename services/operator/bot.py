@@ -18,8 +18,8 @@ from tempfile import NamedTemporaryFile
 
 from services.common.db import audit_healthy, connect
 from services.intelligence import gate, grounding
-from services.operator import assistant, health, media, queue_ops, review, scheduler, stats
-from services.operator.executor import confirmed_tweet_id, live_enabled
+from services.operator import assistant, controls, health, media, queue_ops, review, scheduler, stats
+from services.operator.executor import live_enabled
 from services.operator.review import push_new_cards, review_chat_id
 from services.worker.ingest import target_follower_band
 
@@ -54,18 +54,6 @@ def _operator(update) -> bool:
     return True
 
 
-def _queue_id(value: str) -> int | None:
-    if value.isascii() and value.isdecimal() and len(value) <= 19:
-        qid = int(value)
-        if 0 < qid < 2**63:
-            return qid
-    return None
-
-
-def _x_id(value: str) -> str | None:
-    return confirmed_tweet_id(value) if len(value) <= 20 else None
-
-
 async def _reply(update, text):
     await update.effective_message.reply_text(text)
 
@@ -82,10 +70,10 @@ async def cmd_status(update, context):
         mode, reason, followers = con.execute(
             "SELECT mode, breaker_reason, primary_follower_count FROM system_state WHERE id=1").fetchone()
         unresolved = con.execute(
-            "SELECT id FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') "
-            "ORDER BY id LIMIT 1").fetchone()
-        depth = con.execute(
-            "SELECT COUNT(*) FROM action_queue WHERE status IN ('PENDING_REVIEW','HELD','AUTO_RELEASED')").fetchone()[0]
+            f"SELECT id FROM action_queue WHERE status IN ({queue_ops.marks(queue_ops.UNRESOLVED)}) "
+            "ORDER BY id LIMIT 1", queue_ops.UNRESOLVED).fetchone()
+        depth = con.execute(f"SELECT COUNT(*) FROM action_queue WHERE status IN ({queue_ops.marks(queue_ops.OPEN)})",
+                            queue_ops.OPEN).fetchone()[0]
         audit = con.execute(
             """SELECT kind, CASE WHEN kind='reach' THEN 'decay detected' ELSE result END, sampled_at
                FROM audit_log WHERE kind IN ('visibility','reach','audit_error','outcome')
@@ -126,72 +114,36 @@ async def cmd_status(update, context):
 async def cmd_pause(update, context):
     if not _authed(update):
         return
-    con = connect()
-    try:
-        scheduler.trip(con, "manual_pause", only_if_running=True)
-        queue_ops.touch_human(con)
-    finally:
-        con.close()
-    await _reply(update, "PAUSED")
+    with closing(connect()) as con:
+        message = controls.pause(con)
+    await _reply(update, message)
 
 
 async def cmd_resume(update, context):
     if not _operator(update):
         return
     with closing(connect()) as con:
-        message = resume(con, context.application.bot_data["cfg"])
+        _, message = controls.resume(con, context.application.bot_data["cfg"])
     await _reply(update, message)
-
-
-def resume(con, cfg: dict) -> str:
-    """Clear a breaker only when visibility and, for live dispatch, the auditor allow it."""
-    with con:
-        con.execute("BEGIN IMMEDIATE")
-        if scheduler.visibility_unresolved(con):
-            return "PAUSED. Wait for the auditor to confirm reply visibility before resuming."
-        if live_enabled(cfg) and not audit_healthy(con, datetime.now(timezone.utc)):
-            return "PAUSED. Wait for a successful auditor pass before resuming."
-        if scheduler.clear(con):
-            return "resumed (ACTIVE)"
-        return "resolve the uncertain action before resuming"
 
 
 async def cmd_killswitch(update, context):
     if not _authed(update):
         return
     with closing(connect()) as con:
-        message = killswitch(con)
+        message = controls.killswitch(con)
     await _reply(update, message)
-
-
-def killswitch(con) -> str:
-    with con:
-        scheduler.trip(con, "killswitch", only_if_running=True)
-        pending = con.execute("SELECT id, status FROM action_queue "
-                              "WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') ORDER BY id LIMIT 1").fetchone()
-        queue_ops.touch_human(con)
-    message = "PAUSED. New dispatches are blocked."
-    if pending:
-        detail = "was already claimed and may still finish" if pending[1] == "EXECUTING" else "awaits reconciliation"
-        message += f" Action #{pending[0]} {detail}."
-    return message
 
 
 async def cmd_mode(update, context):
     if not _authed(update):
         return
-    arg = (context.args[0].upper() if context.args else "")
-    if arg not in ("ACTIVE", "AWAY"):
-        with closing(connect()) as con:
-            queue_ops.touch_human(con)
-        return await _reply(update, "usage: /mode active|away")
-    con = connect()
-    try:
-        ok = queue_ops.set_mode(con, arg)
+    with closing(connect()) as con:
         queue_ops.touch_human(con)
-    finally:
-        con.close()
-    await _reply(update, f"mode: {arg}" if ok else "mode unchanged. Check /status before resuming.")
+        if len(context.args) != 1 or controls.parse_mode(context.args[0]) is None:
+            return await _reply(update, "usage: /mode active|away")
+        _, message = controls.set_mode(con, context.args[0])
+    await _reply(update, message)
 
 
 async def cmd_post(update, context):
@@ -221,7 +173,7 @@ async def ingest_media(update, context):
             return
         suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
                   "image/webp": ".webp"}.get(mime, ".img")
-    message_id = _queue_id(str(message.message_id))
+    message_id = controls.queue_id(str(message.message_id))
     if message_id is None:
         return
     path = media.MEDIA_DIR / f"{update.effective_chat.id}-{message_id}{suffix}"
@@ -283,25 +235,13 @@ async def cmd_reconcile(update, context):
     if not _operator(update):
         return
     args = context.args
-    if (len(args) < 2 or not args[0].isdigit() or args[1] not in ("sent", "unsent")
-            or len(args) > (3 if args[1] == "sent" else 2)):
+    if len(args) not in (2, 3):
         return await _reply(update, "usage: /reconcile <id> sent [tweet_id] | /reconcile <id> unsent")
-    try:
-        qid = int(args[0])
-        if not 0 < qid < 2**63:
-            raise ValueError
-    except ValueError:
-        return await _reply(update, "invalid queue item ID")
-    con = connect()
-    try:
-        ok = scheduler.reconcile(con, qid, args[1], args[2] if len(args) == 3 else None)
-    except ValueError as exc:
-        message = str(exc)
-    else:
-        message = (f"#{qid} recorded as {args[1]}. Use /resume when ready."
-                   if ok else f"#{qid} is not awaiting reconciliation")
-    finally:
-        con.close()
+    with closing(connect()) as con:
+        try:
+            _, message = controls.reconcile(con, args[0], args[1], args[2] if len(args) == 3 else None)
+        except ValueError as exc:
+            message = str(exc)
     await _reply(update, message)
 
 
@@ -315,7 +255,7 @@ async def cmd_draft(update, context):
     async with bot_data["draft_lock"]:
         row = await asyncio.to_thread(_draft_seed, topic, bot_data["cfg"])
     if row is None:
-        return await _reply(update, "No original draft passed the quality gate.")
+        return await _reply(update, gate.NO_SEED_DRAFT)
     await _reply(update, review.card_text(row, bot_data["cfg"], datetime.now(timezone.utc), (False, "ACTIVE")))
 
 
@@ -355,7 +295,7 @@ async def cmd_reply_help(update, context):
     cfg = bot_data["cfg"]
     if cfg.get("content", {}).get("reply_help_enabled") is not True:
         return await _reply(update, "Public reply help is disabled.")
-    if len(context.args) != 1 or (tweet_id := _x_id(context.args[0])) is None:
+    if len(context.args) != 1 or (tweet_id := controls.x_id(context.args[0])) is None:
         return await _reply(update, "Use /reply_help <post ID>.")
     async with bot_data["draft_lock"]:
         qid = await asyncio.to_thread(_draft_reply, tweet_id, cfg)
@@ -371,7 +311,7 @@ def _draft_reply(tweet_id: str, cfg: dict) -> int | None:
 async def cmd_edit(update, context):
     if not _operator(update):
         return
-    if len(context.args) < 2 or (qid := _queue_id(context.args[0])) is None:
+    if len(context.args) < 2 or (qid := controls.queue_id(context.args[0])) is None:
         return await _reply(update, "Use /edit <id> <text>")
     text = " ".join(context.args[1:])
     con = connect()
@@ -386,7 +326,7 @@ async def cmd_queue(update, context):
     if not _operator(update):
         return
     args = context.args
-    if len(args) == 1 and (qid := _queue_id(args[0])) is not None:
+    if len(args) == 1 and (qid := controls.queue_id(args[0])) is not None:
         with closing(connect()) as con:
             row = con.execute("SELECT * FROM action_queue WHERE id=?", (qid,)).fetchone()
             if row is None:
@@ -396,7 +336,7 @@ async def cmd_queue(update, context):
 
     after = 0
     if args:
-        if len(args) != 2 or args[0] != "after" or (after := _queue_id(args[1])) is None:
+        if len(args) != 2 or args[0] != "after" or (after := controls.queue_id(args[1])) is None:
             return await _reply(update, "Use /queue, /queue <id>, or /queue after <id>.")
     with closing(connect()) as con:
         rows = queue_ops.list_pending(con, limit=21, after=after)
@@ -437,7 +377,7 @@ async def cmd_reaction(update, context):
         return
     action = update.effective_message.text.split()[0].split("@")[0][1:].lower()
     args = context.args
-    if len(args) != 1 or (tid := _x_id(args[0])) is None:
+    if len(args) != 1 or (tid := controls.x_id(args[0])) is None:
         return await _reply(update, f"Use /{action} <tweet_id>.")
     with closing(connect()) as con, con:
         qid = queue_ops.enqueue_reaction(con, action, tid, queue_ops.known_author(con, tid))
@@ -449,7 +389,7 @@ async def cmd_response(update, context):
         return
     args = context.args
     if (len(args) != 3 or args[1] not in ("like", "reply")
-            or (uid := _x_id(args[0])) is None or (evidence := _x_id(args[2])) is None):
+            or (uid := controls.x_id(args[0])) is None or (evidence := controls.x_id(args[2])) is None):
         return await _reply(update, "Use /response <user_id> like|reply <evidence_tweet_id>.")
     with closing(connect()) as con:
         ok = queue_ops.record_response(con, uid, args[1], evidence)
@@ -461,7 +401,7 @@ async def cmd_relationship(update, context):
         return
     action = update.effective_message.text.split()[0].split("@")[0][1:].lower()
     args = context.args
-    if len(args) != 1 or (uid := _x_id(args[0])) is None:
+    if len(args) != 1 or (uid := controls.x_id(args[0])) is None:
         return await _reply(update, f"Use /{action} <user_id>.")
     with closing(connect()) as con:
         qid = queue_ops.enqueue_relationship(con, action, uid)
@@ -475,7 +415,7 @@ async def edit_reply(update, context):
         return
     text = prompt.text or ""
     prefix = "Reply with the full replacement for draft #"
-    if not text.startswith(prefix) or (qid := _queue_id(text[len(prefix):])) is None or not _operator(update):
+    if not text.startswith(prefix) or (qid := controls.queue_id(text[len(prefix):])) is None or not _operator(update):
         return
     with closing(connect()) as con:
         ok = queue_ops.edit(con, qid, message.text or "")
@@ -483,13 +423,13 @@ async def edit_reply(update, context):
                  if ok else f"#{qid} unchanged. Check its status and source claims.")
 
 
-def _plan_markup(plan: dict):
+def _plan_markup(plan: dict, *, final=False):
     if not plan["needs_confirm"]:
         return None
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-    high = any(s["risk"] == "high" for s in plan["steps"])
-    return InlineKeyboardMarkup([[InlineKeyboardButton("Run anyway" if high else "Run", callback_data=f"plan:run:{plan['id']}"),
+    action = "confirm" if final else "run"
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Confirm run" if final else "Run", callback_data=f"plan:{action}:{plan['id']}"),
                                   InlineKeyboardButton("Cancel", callback_data=f"plan:cancel:{plan['id']}")]])
 
 
@@ -530,14 +470,29 @@ async def on_plan_button(update, context):
         return
     query = update.callback_query
     parts = (query.data or "").split(":")
-    plan_id = _queue_id(parts[2]) if len(parts) == 3 else None
+    plan_id = controls.queue_id(parts[2]) if len(parts) == 3 else None
     action = parts[1] if len(parts) == 3 else ""
-    if plan_id is None or action not in ("run", "cancel"):
+    if plan_id is None or action not in ("run", "confirm", "cancel"):
         return await query.answer("Unavailable action")
-    await query.answer("Running…" if action == "run" else "Cancelling…")
+    if action == "confirm":
+        markup = getattr(query.message, "reply_markup", None)
+        if not markup or not any(b.callback_data == query.data for row in markup.inline_keyboard for b in row):
+            return await query.answer("Open the current confirmation.")
+    if action == "run":
+        with closing(connect()) as con:
+            try:
+                plan = assistant.view(con, plan_id)
+            except assistant.Conflict:
+                plan = None
+        if plan and plan["needs_confirm"] and (any(s["risk"] == "high" for s in plan["steps"])
+                                               or any(a["level"] == "danger" for a in plan["alerts"])):
+            await query.answer()
+            return await query.edit_message_text("Confirm this high-impact plan?\n\n" + assistant.format_plan(plan)[:3900],
+                                                 reply_markup=_plan_markup(plan, final=True))
+    await query.answer("Cancelling…" if action == "cancel" else "Running…")
     bot_data = context.application.bot_data
     # Running a plan can draft. Cancelling only updates its queue state.
-    async with bot_data["draft_lock"] if action == "run" else nullcontext():
+    async with bot_data["draft_lock"] if action != "cancel" else nullcontext():
         text = await asyncio.to_thread(_plan_button, action, plan_id, bot_data["cfg"])
     await query.edit_message_text(text[:4000])
 
@@ -548,7 +503,7 @@ async def on_button(update, context):
     query = update.callback_query
     action, _, raw_id = (query.data or "").partition(":")
     raw_id, _, revision = raw_id.partition(":")
-    qid = _queue_id(raw_id)
+    qid = controls.queue_id(raw_id)
     if qid is None or action not in ("approve", "hold", "drop", "edit"):
         return await query.answer("Unavailable action")
     with closing(connect()) as con:

@@ -125,7 +125,8 @@ delivery order and checks.
 
 ### 3.3a Desktop dashboard (optional)
 - `services/dashboard` serves a local operator console on `127.0.0.1` with the same powers as the bot: review (approve by content revision, edit, hold, drop), pause, resume, kill switch, mode, reconcile, content submission, read-only activity and config, and the `/health` probes.
-- It writes queue and state rows through `queue_ops`, `scheduler.trip/clear/reconcile`, and the bot's `resume`/`killswitch` guards. It never invokes the executor, so the scheduler stays the sole dispatcher.
+- It writes queue and state rows through `queue_ops` and `services/operator/controls.py` (pause, kill switch, resume, mode, reconcile, and the queue and X ID checks), the same functions the bot and the assistant call. It never invokes the executor, so the scheduler stays the sole dispatcher.
+- Code layout: `main.py` is the HTTP layer, `read.py` builds the read models, and `actions.py` holds the mutations. The page is plain classic scripts in `static/js/`, one per view, loaded in order by `index.html`.
 - Every API call needs the install token (`X-TwiX-Token` header, stored 0600 in `data/dashboard_token`, rotated with `--new-token`) and a loopback `Host` header. POSTs must be JSON within a size limit. Responses carry a strict CSP, and the page renders scraped and drafted text as plain text only.
 - Editing a draft holds it first, and approval must name the current content revision, so a stale tab cannot approve changed text.
 - Media uploads are checked by magic bytes and size (5 MB), stored content-addressed in the media folder, and pass the same caption lint as Telegram media posts.
@@ -138,13 +139,14 @@ delivery order and checks.
 - Health flags a primary handle that is also a discovery burner: acceptable for dry-run tests, never for live writes.
 
 ### 3.3b Plain-words commands (assistant)
-- `services/operator/assistant.py` backs the dashboard's Ask view and Telegram `/ask`. The operator describes what they want; the model (gateway task `assistant`) answers with JSON steps drawn from a fixed allow-list: `status`, `queue`, `stats`, `pause`, `killswitch`, `resume`, `mode`, `post`, `draft`, `approve`, `hold`, `drop`, `edit`. It never gets SQL, a shell, files, or the executor.
+- `services/operator/assistant.py` backs the dashboard's Ask view and Telegram `/ask`. The operator describes what they want; the planning model answers with JSON steps drawn from a fixed allow-list: `status`, `queue`, `stats`, `pause`, `killswitch`, `resume`, `mode`, `post`, `draft`, `approve`, `hold`, `drop`, `edit`. It never gets SQL, a shell, files, or the executor.
+- Planning uses local Ollama by default. Enabling `assistant.hosted_planning` permits sending the request and open queue text to the configured provider, subject to its hosted prompt guard.
 - The prompt carries the operator's request as trusted text and the mode, breaker, and open queue inside data fences, because queue drafts derive from untrusted posts.
 - Every argument is type-checked and every queue ID must name an open item. One invalid step refuses the whole plan; nothing is trimmed or guessed. Ambiguous requests get a clarifying question.
 - Read-only plans run at once. Any other plan waits for an explicit confirm and expires after `assistant.confirm_minutes`. `approve` pins the draft revision seen at planning time, so a later edit makes it fail.
 - Each confirmed step runs through the same handler as the typed command (`queue_ops`, `scheduler.trip`, the bot's `resume`/`killswitch` guards), so caps, breakers, revision checks, and `last_human_interaction_at` behave the same. The scheduler stays the sole dispatcher.
-- Plans are durable rows in `command_plans`. `PROPOSED -> RUNNING` is one guarded update, so a double click or a Telegram retry cannot run a plan twice. Each step's result is saved as it finishes, and the first failure stops the plan (`PARTIAL` or `FAILED`). A run cut off by a crash becomes `INTERRUPTED` after 15 minutes and is never re-run.
-- Safety alerts are attached to each plan: live dispatch on, approvals, resuming over a named breaker, mode changes, and bulk drops. High-impact plans need a second confirmation in the dashboard. Failed, partial, and interrupted plans raise a toast and an optional desktop alert.
+- Plans are durable rows in `command_plans`. `PROPOSED -> RUNNING` is one guarded update, so a double click or a Telegram retry cannot run a plan twice. Each step's result is saved as it finishes, and the first failure stops the plan (`PARTIAL` or `FAILED`). Recovery marks runs older than 15 minutes as `INTERRUPTED` once an exclusive process lock confirms that all plan runners for the database are idle. A crash releases the lock. Planning requests and audit passes persist recovery. Listings show expired proposals without writing to SQLite. Recovery never re-runs steps.
+- Safety alerts are attached to each plan: live dispatch on, approvals, resuming over a named breaker, mode changes, and bulk drops. High-impact plans need a second confirmation in both the dashboard and Telegram. Assistant post and edit text passes the quality gate before entering review. Failed, partial, and interrupted plans raise a toast and an optional desktop alert.
 
 ### 3.4 Operator — scheduler / dispatcher (sole write authority)
 Polls on jittered 3–5 minute intervals. Claims occur within configured local waking hours. Each tick proceeds in order.
@@ -179,6 +181,7 @@ A standalone `{media}` argument expands to one argv entry per attachment in stor
 ### 3.6 Auditor (timer)
 
 - Every 12 hours a burner checks the public parent threads of the two most recent confirmed replies. Absence from the returned replies trips the breaker. The auditor retries failed visibility on the next pass, and a successful check is required before resuming. Public results do not establish why a reply is missing.
+- Discovery and audit each hold a separate process lock for one pass. Dashboard jobs, CLI runs, and scheduled services share these locks. Both discovery variants use the same lock.
 - Every 15 minutes the auditor looks for due outcome samples from the confirmed execution ledger. It records public engagement near 1h and 24h, with up to an hour for each stage, and leaves missed windows unmeasured. A run of zero 1h engagement on replies in active threads trips the reach breaker. Missing observations interrupt that run.
 - Live dispatch requires a successful most recent auditor pass within 30 minutes.
 - Daily public follower snapshots support net follower change and follow-back checks after 14 days. Only a complete public follower scan establishes a negative follow-back. A partial scan can confirm a positive match.
@@ -323,7 +326,7 @@ x-growth-engine/            # repo root (dir: TwiX)
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
 │   └── refresh_cookies.sh   # discovery session notes
-└── deploy/systemd/          # unit files for the 2 services + 1 timer
+└── deploy/systemd/          # worker, operator, dashboard, auditor and audit timer
 ```
 
 ## 10. Dependency management

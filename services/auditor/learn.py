@@ -24,7 +24,7 @@ def strategy_for(action: str, text: str | None) -> str | None:
             "like": "warm_then_follow", "follow": "warm_then_follow"}.get(action)
 
 
-def _measured_content(con: sqlite3.Connection, stage: str = "24h") -> list:
+def measured_content(con: sqlite3.Connection, stage: str = "24h") -> list:
     return con.execute(
         """SELECT q.action_type, q.content, o.likes+o.replies+o.reposts,
                   (strftime('%s',l.executed_at)-strftime('%s',d.posted_at))/60.0
@@ -40,7 +40,7 @@ def _measured_content(con: sqlite3.Connection, stage: str = "24h") -> list:
 
 
 def top_performers(con: sqlite3.Connection, limit: int = 10, stage: str = "24h") -> list[str]:
-    ranked = sorted(_measured_content(con, stage), key=lambda row: row[2], reverse=True)
+    ranked = sorted(measured_content(con, stage), key=lambda row: row[2], reverse=True)
     return list(dict.fromkeys(text for _, text, engagement, _ in ranked if engagement > 0))[:limit]
 
 
@@ -96,7 +96,7 @@ def _rewards(con: sqlite3.Connection, content: list) -> dict[str, list[bool]]:
 
 
 def strategy_scores(con: sqlite3.Connection) -> dict[str, float]:
-    return {name: _mean(results) for name, results in _rewards(con, _measured_content(con)).items()}
+    return {name: _mean(results) for name, results in _rewards(con, measured_content(con)).items()}
 
 
 def allocate(scores: dict[str, float], strategies: list[str], explore: float) -> dict[str, float]:
@@ -120,7 +120,7 @@ def growth_policy(con: sqlite3.Connection, cfg: dict) -> GrowthPolicy | None:
     growth = cfg.get("growth", {})
     if not growth.get("bandit_enabled"):
         return None
-    content = _measured_content(con)
+    content = measured_content(con)
     rewards = _rewards(con, content)
     if len(content) + len(rewards.get("warm_then_follow", ())) < max(1, growth.get("bandit_min_outcomes", 20)):
         return None

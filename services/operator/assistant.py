@@ -14,10 +14,13 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from services.intelligence import llm
-from services.intelligence.drafter import _load, fenced_data
-from services.operator import queue_ops, scheduler, stats
+from services.common.db import DB_PATH
+from services.common.locks import file_lock
+from services.intelligence import gate, llm, response
+from services.intelligence.drafter import load_prompt, fenced_data
+from services.operator import controls, queue_ops, scheduler, stats
 from services.operator.executor import live_enabled
 from services.operator.queue_ops import parse_queue_time
 from services.operator.timing import local_time
@@ -25,8 +28,7 @@ from services.operator.timing import local_time
 log = logging.getLogger("twix.operator.assistant")
 TIME_FMT = "%Y-%m-%d %H:%M:%S"  # UTC, matches datetime('now')
 MAX_REQUEST = 1000
-STALE_RUN = timedelta(minutes=15)  # longer than any single step, including a high-effort draft
-OPEN = ("PENDING_REVIEW", "HELD", "AUTO_RELEASED")
+STALE_RUN = timedelta(minutes=15)
 FINISHED = ("DONE", "PARTIAL", "FAILED", "CANCELLED", "EXPIRED", "CLARIFY", "REFUSED", "INTERRUPTED")
 
 # name -> (risk, {arg: type}, description). read runs at once; change and high need a confirm.
@@ -68,15 +70,13 @@ def _options(cfg: dict) -> dict:
 
 def _arg(kind: str, value, now: datetime):
     if kind == "id":
-        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
-            value = int(value)
-        if type(value) is not int or not 0 < value < 2**63:
+        if (qid := controls.queue_id(value)) is None:
             raise ValueError("needs a queue item ID")
-        return value
+        return qid
     if kind == "mode":
-        if not isinstance(value, str) or value.upper() not in ("ACTIVE", "AWAY"):
+        if (mode := controls.parse_mode(value)) is None:
             raise ValueError("mode must be ACTIVE or AWAY")
-        return value.upper()
+        return mode
     if kind in ("text", "topic"):
         limit = 4000 if kind == "text" else 500
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
@@ -102,6 +102,8 @@ def _validate(con, steps, now: datetime, max_steps: int) -> tuple[list[dict], li
     if len(steps) > max_steps:
         return [], [f"The plan has {len(steps)} steps; the limit is {max_steps}."]
     clean, problems = [], []
+    projected = {}
+    edited = set()
     for n, step in enumerate(steps, 1):
         name = step.get("command") if isinstance(step, dict) else None
         if name not in COMMANDS:
@@ -121,10 +123,18 @@ def _validate(con, steps, now: datetime, max_steps: int) -> tuple[list[dict], li
         item = {"command": name, "args": args, "risk": risk,
                 "why": str(step.get("why") or "")[:160]}
         if "id" in args:
-            row = con.execute("SELECT status, content, media_paths FROM action_queue WHERE id=?",
+            row = con.execute("SELECT status, content, media_paths, action_type FROM action_queue WHERE id=?",
                               (args["id"],)).fetchone()
-            if row is None or row["status"] not in OPEN:
+            qid = args["id"]
+            status = projected.get(qid, row["status"] if row else None)
+            if status not in queue_ops.OPEN:
                 problems.append(f"Step {n} ({name}): #{args['id']} is not an open queue item.")
+                continue
+            if name == "hold" and status not in queue_ops.HOLDABLE:
+                problems.append(f"Step {n}: #{qid} is already held.")
+                continue
+            if name == "approve" and (status not in queue_ops.APPROVABLE or row["action_type"] == "thread" or qid in edited):
+                problems.append(f"Step {n}: #{qid} cannot be approved in this plan.")
                 continue
             if name == "approve":
                 # Pin the draft the operator saw; approve fails if it changes before the confirm.
@@ -132,6 +142,10 @@ def _validate(con, steps, now: datetime, max_steps: int) -> tuple[list[dict], li
             if name == "edit" and row["content"] is None:
                 problems.append(f"Step {n} (edit): #{args['id']} has no text to edit.")
                 continue
+            if name == "edit":
+                edited.add(qid)
+            projected[qid] = {"approve": "APPROVED", "drop": "REJECTED", "hold": "HELD",
+                              "edit": "PENDING_REVIEW" if status == "AUTO_RELEASED" else status}[name]
         clean.append(item)
     return clean, problems
 
@@ -166,7 +180,7 @@ def _snapshot(con, now: datetime) -> tuple[dict, list[dict]]:
     mode, reason = con.execute("SELECT mode, breaker_reason FROM system_state WHERE id=1").fetchone()
     rows = con.execute(
         f"""SELECT id, action_type, status, source, created_at, scheduled_for, content FROM action_queue
-            WHERE status IN ({','.join('?' * len(OPEN))}) ORDER BY id LIMIT 40""", OPEN).fetchall()
+            WHERE status IN ({queue_ops.marks(queue_ops.OPEN)}) ORDER BY id LIMIT 40""", queue_ops.OPEN).fetchall()
     queue = []
     for r in rows:
         try:
@@ -210,12 +224,12 @@ def _parse(text: str | None) -> dict | None:
 # ---- storage ------------------------------------------------------------------
 
 def _insert(con, source: str, request: str, status: str, *, reply: str = "", steps=(), alerts=(),
-            model: str | None = None, expires_at: str | None = None) -> int:
+            model: str | None = None, expires_at: str | None = None, started_at: str | None = None) -> int:
     with con:
         return con.execute(
-            """INSERT INTO command_plans (source, request, reply, steps, alerts, status, model, expires_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (source, request, reply, json.dumps(list(steps)), json.dumps(list(alerts)), status, model, expires_at),
+            """INSERT INTO command_plans (source, request, reply, steps, alerts, status, model, expires_at, started_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (source, request, reply, json.dumps(list(steps)), json.dumps(list(alerts)), status, model, expires_at, started_at),
         ).lastrowid
 
 
@@ -223,6 +237,10 @@ def view(con, plan_id: int) -> dict:
     row = con.execute("SELECT * FROM command_plans WHERE id=?", (plan_id,)).fetchone()
     if row is None:
         raise Conflict(f"Plan #{plan_id} not found")
+    return _plan_dict(row)
+
+
+def _plan_dict(row):
     plan = dict(row)
     for key in ("steps", "alerts", "results"):
         plan[key] = json.loads(plan[key] or "[]")
@@ -232,32 +250,46 @@ def view(con, plan_id: int) -> dict:
     return plan
 
 
+def _plan_lock(con, *, shared=False):
+    database = con.execute("PRAGMA database_list").fetchone()[2]
+    return file_lock(Path(database or DB_PATH).with_suffix(".plans.lock"), shared=shared)
+
+
 def recover(con, now: datetime | None = None) -> None:
     """Expire unconfirmed plans and mark runs cut off by a crash. Never re-runs a step."""
     now = now or datetime.now(timezone.utc)
     with con:
         con.execute("UPDATE command_plans SET status='EXPIRED', finished_at=? "
                     "WHERE status='PROPOSED' AND expires_at <= ?", (_fmt(now), _fmt(now)))
+    cutoff = _fmt(now - STALE_RUN)
+    with _plan_lock(con) as idle, con:
+        if not idle:
+            return
         cur = con.execute(
             "UPDATE command_plans SET status='INTERRUPTED', finished_at=?, alerts=json_insert(alerts, '$[#]', "
             "json_object('level','danger','text','Stopped before finishing. Check each step result before retrying.')) "
-            "WHERE status='RUNNING' AND started_at <= ?", (_fmt(now), _fmt(now - STALE_RUN)))
+            "WHERE status='RUNNING' AND COALESCE(started_at, created_at) <= ?", (_fmt(now), cutoff))
     if cur.rowcount:
         log.warning("assistant: %d interrupted plan(s) marked", cur.rowcount)
 
 
 def recent(con, limit: int = 15) -> list[dict]:
-    recover(con)
-    ids = [r[0] for r in con.execute("SELECT id FROM command_plans ORDER BY id DESC LIMIT ?", (limit,))]
-    return [view(con, i) for i in ids]
+    now = _fmt(datetime.now(timezone.utc))
+    plans = []
+    for row in con.execute("SELECT * FROM command_plans ORDER BY id DESC LIMIT ?", (limit,)):
+        plan = _plan_dict(row)
+        if plan["needs_confirm"] and plan["expires_at"] and plan["expires_at"] <= now:
+            plan.update(status="EXPIRED", needs_confirm=False)
+        plans.append(plan)
+    return plans
 
 
 # ---- running ------------------------------------------------------------------
 
 def _status_text(con, cfg: dict, now: datetime) -> str:
     mode, reason = con.execute("SELECT mode, breaker_reason FROM system_state WHERE id=1").fetchone()
-    depth = con.execute(f"SELECT COUNT(*) FROM action_queue WHERE status IN ({','.join('?' * len(OPEN))})",
-                        OPEN).fetchone()[0]
+    depth = con.execute(f"SELECT COUNT(*) FROM action_queue WHERE status IN ({queue_ops.marks(queue_ops.OPEN)})",
+                        queue_ops.OPEN).fetchone()[0]
     caps = scheduler.remaining_caps(con, now, cfg, mode)
     lines = [f"Mode {mode}" + (f" · breaker {reason}" if reason else ""),
              "Dispatch live" if live_enabled(cfg) else "Dispatch dry run",
@@ -266,9 +298,35 @@ def _status_text(con, cfg: dict, now: datetime) -> str:
     return "\n".join(lines)
 
 
-def _execute(con, cfg: dict, step: dict, now: datetime) -> tuple[bool, str]:
-    from services.operator import bot  # bot imports this module; resolve at call time
+def _write_text(con, cfg, args, now, request):
+    when = args.get("scheduled_for")
+    if when and parse_queue_time(when) <= now:
+        return False, "The scheduled time has passed. Ask again with a new time."
+    qid = args.get("id")
+    item = con.execute("SELECT * FROM action_queue WHERE id=?", (qid,)).fetchone() if qid else None
+    if qid and (item is None or item["status"] not in queue_ops.OPEN or item["content"] is None):
+        return False, f"#{qid} cannot be edited."
+    model_cfg = response.private_config(cfg, _options(cfg).get("hosted_planning") is True)
+    flags, recent = gate.assess_planned_text(con, {**cfg, **model_cfg}, args["text"], request, item)
+    if flags:
+        with con:
+            kind = "gate_injection" if "injection" in flags else "gate_rejection"
+            con.execute("INSERT INTO audit_log(kind,result) VALUES (?,?)", (kind, json.dumps(flags)))
+        return False, "Text failed the quality gate: " + ", ".join(flags)
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if gate.recent_texts(con, qid) != recent:
+            return False, "The queue changed during screening. Ask again."
+        if item:
+            current = con.execute("SELECT * FROM action_queue WHERE id=?", (qid,)).fetchone()
+            if current != item or not queue_ops.edit(con, qid, args["text"]):
+                return False, f"#{qid} changed or could not be edited."
+            return True, f"Saved #{qid} for review"
+        qid = queue_ops.enqueue_manual(con, args["text"], scheduled_for=when)
+    return True, f"Queued original #{qid} for review" + (f" for {when}" if when else "")
 
+
+def _execute(con, cfg: dict, step: dict, now: datetime, request: str) -> tuple[bool, str]:
     name, a = step["command"], step["args"]
     if name == "status":
         return True, _status_text(con, cfg, now)
@@ -279,44 +337,32 @@ def _execute(con, cfg: dict, step: dict, now: datetime) -> tuple[bool, str]:
     if name == "stats":
         return True, stats.format_stats(stats.compute(con))
     if name == "pause":
-        scheduler.trip(con, "manual_pause", only_if_running=True)
-        con.commit()
-        return True, "PAUSED"
+        return True, controls.pause(con)
     if name == "killswitch":
-        return True, bot.killswitch(con)
+        return True, controls.killswitch(con)
     if name == "resume":
-        message = bot.resume(con, cfg)
-        return message.startswith("resumed"), message
+        return controls.resume(con, cfg)
     if name == "mode":
-        ok = queue_ops.set_mode(con, a["mode"])
-        return ok, f"Mode {a['mode']}" if ok else "Mode unchanged. Resume a paused system first."
-    if name == "post":
-        when = a.get("scheduled_for")
-        if when and parse_queue_time(when) <= now:
-            return False, "The scheduled time has passed. Ask again with a new time."
-        qid = queue_ops.enqueue_manual(con, a["text"], scheduled_for=when)
-        return True, f"Queued original #{qid} for review" + (f" for {when}" if when else "")
+        return controls.set_mode(con, a["mode"])
+    if name in ("post", "edit"):
+        return _write_text(con, cfg, a, now, request)
     if name == "draft":
-        from services.intelligence import gate
-
         qid = gate.process_seed(con, a["topic"], cfg)
-        return (True, f"Queued draft #{qid} for review") if qid else (False, "No draft passed the quality gate.")
+        return (True, f"Queued draft #{qid} for review") if qid else (False, gate.NO_SEED_DRAFT)
     qid = a["id"]
     if name == "approve":
         ok = queue_ops.approve(con, qid, now, revision=step.get("revision"))
-    elif name == "edit":
-        ok = queue_ops.edit(con, qid, a["text"])
     else:
         ok = {"hold": queue_ops.hold, "drop": queue_ops.drop}[name](con, qid)
-    done = {"approve": "Approved", "edit": "Saved", "hold": "Held", "drop": "Dropped"}[name]
+    done = {"approve": "Approved", "hold": "Held", "drop": "Dropped"}[name]
     return ok, f"{done} #{qid}" if ok else f"#{qid} unchanged. It may have changed, expired, or left the queue."
 
 
-def _run(con, cfg: dict, plan_id: int, steps: list[dict], now: datetime) -> None:
+def _run(con, cfg: dict, plan_id: int, steps: list[dict], now: datetime, request: str) -> None:
     results: list[dict] = []
     for step in steps:
         try:
-            ok, message = _execute(con, cfg, step, now)
+            ok, message = _execute(con, cfg, step, now, request)
         except Exception as exc:  # a failing handler must not leave the plan RUNNING
             if con.in_transaction:
                 con.rollback()
@@ -350,10 +396,11 @@ def propose(con, cfg: dict, request: str, source: str, now: datetime | None = No
     max_steps = int(options.get("max_steps", 8))
     recover(con, now)
     state, queue = _snapshot(con, now)
-    model = llm.task_options(cfg, "assistant").get("model")
+    model_cfg = response.private_config(cfg, options.get("hosted_planning") is True)
+    model = llm.task_options(model_cfg, "assistant").get("model")
     try:
-        raw = (complete or llm.complete)(_prompt(cfg, request, now, state, queue, max_steps), cfg,
-                       system=_load("assistant.md"), task="assistant")
+        raw = (complete or llm.complete)(_prompt(cfg, request, now, state, queue, max_steps), model_cfg,
+                       system=load_prompt("assistant.md"), task="assistant")
     except Exception as exc:  # complete() is fail-safe; this guards an injected or future client
         log.warning("assistant model call failed (%s)", type(exc).__name__)
         raw = None
@@ -374,10 +421,9 @@ def propose(con, cfg: dict, request: str, source: str, now: datetime | None = No
         return view(con, _insert(con, source, request, "REFUSED", reply=reply, alerts=alerts, model=model))
     alerts = _alerts(con, cfg, steps)
     if all(s["risk"] == "read" for s in steps):
-        plan_id = _insert(con, source, request, "RUNNING", reply=reply, steps=steps, model=model)
-        with con:
-            con.execute("UPDATE command_plans SET started_at=? WHERE id=?", (_fmt(now), plan_id))
-        _run(con, cfg, plan_id, steps, now)
+        with _plan_lock(con, shared=True):
+            plan_id = _insert(con, source, request, "RUNNING", reply=reply, steps=steps, model=model, started_at=_fmt(now))
+            _run(con, cfg, plan_id, steps, now, request)
         return view(con, plan_id)
     ttl = timedelta(minutes=int(options.get("confirm_minutes", 10)))
     plan_id = _insert(con, source, request, "PROPOSED", reply=reply, steps=steps, alerts=alerts,
@@ -389,9 +435,14 @@ def propose(con, cfg: dict, request: str, source: str, now: datetime | None = No
 def confirm(con, cfg: dict, plan_id: int, now: datetime | None = None) -> dict:
     """Run a proposed plan exactly once, through the same handlers as the typed commands."""
     now = now or datetime.now(timezone.utc)
+    with _plan_lock(con, shared=True):
+        return _confirm(con, cfg, plan_id, now)
+
+
+def _confirm(con, cfg, plan_id, now):
     with con:
         con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT status, expires_at, steps FROM command_plans WHERE id=?", (plan_id,)).fetchone()
+        row = con.execute("SELECT status, expires_at, steps, request FROM command_plans WHERE id=?", (plan_id,)).fetchone()
         if row is None:
             problem = f"Plan #{plan_id} not found"
         elif row["status"] != "PROPOSED":
@@ -405,7 +456,7 @@ def confirm(con, cfg: dict, plan_id: int, now: datetime | None = None) -> dict:
     if problem:
         raise Conflict(problem)
     queue_ops.touch_human(con)
-    _run(con, cfg, plan_id, json.loads(row["steps"]), now)
+    _run(con, cfg, plan_id, json.loads(row["steps"]), now, row["request"])
     return view(con, plan_id)
 
 
@@ -432,5 +483,5 @@ def format_plan(plan: dict) -> str:
     for result in plan["results"]:
         lines.append(("✓ " if result["ok"] else "✗ ") + result["message"])
     if plan["needs_confirm"]:
-        lines.append(f"Confirm within {plan['expires_at']} UTC.")
+        lines.append(f"Confirm before {plan['expires_at']} UTC.")
     return "\n".join(lines)

@@ -20,6 +20,9 @@ Rules:
 - Queue item IDs must come from the "Open queue" data. Never invent an ID.
 - Times are ISO 8601 with a UTC offset (for example 2026-12-06T09:00:00+01:00), in the
   future, resolved from "Now (operator local time)".
+- "draft" cannot schedule. If the operator wants a model-written draft at a set time,
+  return "steps": [] and use "clarify" to say the draft goes to review unscheduled and
+  ask whether to draft it now or post their own text with "scheduled_for".
 - If the request is ambiguous, unsupported, or would need a command that is not listed,
   return "steps": [] and ask one question in "clarify". Do not guess.
 - Prefer the fewest steps. At most the stated step limit.

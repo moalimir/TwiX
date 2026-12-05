@@ -287,11 +287,12 @@ def test_gate_uses_current_mode_and_starts_veto_when_saved(tmp_path: Path) -> No
 
     def screen(*_):
         assert queue_ops.set_mode(con, "AWAY")
+        clock.now.return_value = saved_at
         return _screen()
 
     saved_at = NOW + timedelta(minutes=10)
     with patch.object(gate, "datetime", wraps=datetime) as clock:
-        clock.now.side_effect = [NOW, saved_at]
+        clock.now.return_value = NOW
         assert gate.process_new(con, CFG, draft_fn=lambda *_: [Draft("reply", (GOOD,))],
                                 embed_fn=_embeddings, screen_fn=screen, critic_fn=lambda *_: (8.8, False)) == 1
     row = con.execute("SELECT autonomy_tier, auto_release_at FROM action_queue").fetchone()

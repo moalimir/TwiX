@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 from services.common.config import ROOT
 from services.common.db import audit_healthy
-from services.intelligence import llm
+from services.intelligence import llm, response
 
 PROBE_TIMEOUT = 5
 ACCOUNTS_DB = ROOT / "data" / "accounts.db"
@@ -18,7 +18,7 @@ ACCOUNTS_DB = ROOT / "data" / "accounts.db"
 def _get(url: str, headers: dict | None = None) -> dict:
     import httpx
 
-    # Probes target loopback services, so ignore any proxy settings.
+    # Keep configured endpoints and their authorization headers off environment proxies.
     r = httpx.get(url, headers=headers or {}, timeout=PROBE_TIMEOUT, trust_env=False)
     r.raise_for_status()
     return r.json()
@@ -31,24 +31,32 @@ def _ollama_models() -> set[str]:
 
 def _chat_probe(cfg: dict, get=_get, ollama_models=_ollama_models) -> dict:
     options = cfg.get("llm", {})
-    provider, model = llm.resolve_provider(cfg), options.get("model")
-    name = f"Drafting model · {provider or 'none'} · {model}"
+    provider = llm.resolve_provider(cfg)
+    models = {options.get("model", llm.LOCAL_MODEL)}
+    critic_cfg = cfg
+    if options.get("critic_model"):
+        critic_cfg = {**cfg, "llm": {**options, "model": options["critic_model"]}}
+    models.add(llm.task_options(critic_cfg, "critic").get("model", llm.LOCAL_MODEL))
+    if provider == "gateway":
+        for task in ("draft", "screen", "response", "assistant"):
+            if task == "assistant" and cfg.get("assistant", {}).get("hosted_planning") is not True:
+                continue
+            models.add(llm.task_options(cfg, task).get("model", llm.LOCAL_MODEL))
+    name = f"Chat models · {provider or 'none'} · {', '.join(sorted(models))}"
     if provider is None:
         return {"name": name, "ok": False, "detail": "No provider resolves. Check llm.provider and its opt-in."}
     try:
-        if provider == "gateway":
-            key = os.environ.get("LLM_GATEWAY_API_KEY")
-            ids = {m["id"] for m in get(options["gateway_url"].rstrip("/") + "/models",
-                                        {"Authorization": f"Bearer {key}"} if key else {}).get("data", [])}
-            ok = model in ids
-            detail = "Gateway reachable" if ok else "Gateway reachable, but it does not list this model"
-            if not key:
-                ok, detail = False, "LLM_GATEWAY_API_KEY is not set"
-        elif provider == "ollama":
-            ok = model in ollama_models()
-            detail = "Installed" if ok else "Model not installed in Ollama"
+        if provider == "ollama":
+            ids = ollama_models()
         else:
-            ok, detail = bool(os.environ.get("OPENROUTER_API_KEY")), "Hosted provider, key present"
+            url = options["gateway_url"].rstrip("/") if provider == "gateway" else "https://openrouter.ai/api/v1"
+            key = os.environ.get("LLM_GATEWAY_API_KEY" if provider == "gateway" else "OPENROUTER_API_KEY")
+            ids = {m["id"] for m in get(url + "/models", {"Authorization": f"Bearer {key}"} if key else {}).get("data", [])}
+        missing = sorted(models - ids)
+        ok = not missing
+        detail = "All configured models listed" if ok else "Missing models: " + ", ".join(missing)
+        if provider == "gateway" and not key:
+            ok, detail = False, detail + ". LLM_GATEWAY_API_KEY is not set"
     except Exception as exc:
         ok, detail = False, f"Unreachable ({type(exc).__name__})"
     return {"name": name, "ok": ok, "detail": detail}
@@ -142,6 +150,9 @@ def check(con, cfg: dict, now: datetime | None = None, *, probes: bool = True) -
         seed = llm.local_seed_config(cfg)["llm"]
         if seed is not options:  # seeds route to local Ollama
             results.append(_ollama_probe("Local ideation", seed["model"]))
+        planner = response.private_config(cfg, cfg.get("assistant", {}).get("hosted_planning") is True)["llm"]
+        if cfg.get("assistant", {}).get("enabled") and planner is not options and planner != seed:
+            results.append(_ollama_probe("Local planning", planner["model"]))
         results.append(_burner_probe())
         if overlap := identity_overlap(cfg):
             results.append({"name": "Identity isolation", "ok": False, "detail": overlap})

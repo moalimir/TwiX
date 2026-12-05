@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import init_db
 from services.common import config
-from services.dashboard import editable, jobs, main as dashboard
+from services.dashboard import editable, jobs, main as dashboard, read
 from services.operator import health, media
 from services.worker import ingest
 
@@ -164,7 +164,7 @@ def test_reports_and_health(tmp_path: Path) -> None:
         con.execute("INSERT INTO audit_log (kind, result) VALUES ('gate_rejection', ?)", (json.dumps(["length", "emoji"]),))
         con.execute("INSERT INTO audit_log (kind, result) VALUES ('breaker', 'burner_unavailable')")
     from datetime import datetime, timezone
-    r = dashboard.reports(con, config.base_settings(), datetime.now(timezone.utc))
+    r = read.reports(con, config.base_settings(), datetime.now(timezone.utc))
     assert r["daily"]["dry_runs"][-1]["value"] == 1 and len(r["daily"]["drafted"]) == 14
     lanes = {g["name"]: g for g in r["lanes"]}
     assert lanes["discovered"]["acceptance_pct"] == 50.0 and lanes["curated"]["expired"] == 1
@@ -198,7 +198,12 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
             assert _call(port, "/api/settings", {"set": {"growth.reply_post_ratio": [60, 30]}})[0] == 400
             assert _call(port, "/api/settings", {"set": {"mode.timezone": "Mars/Base"}})[0] == 400
             assert _call(port, "/api/settings", {"set": {"discovery.list_id": "12a"}})[0] == 400
+            assert _call(port, "/api/settings", {"set": {"mode.waking_hours": [24, 24]}})[0] == 400
+            assert _call(port, "/api/settings", {"set": {"execution.scheduler_tick_minutes": [22, 6]}})[0] == 400
             assert not local.exists()
+            for hours in ([22, 6], [0, 24], [8, 8]):
+                assert _call(port, "/api/settings", {"set": {"mode.waking_hours": hours}})[0] == 200
+                assert config.local_overrides()["mode"]["waking_hours"] == hours
 
             status, res = _call(port, "/api/settings", {"set": {
                 "discovery.primary_handle": "@Example_1", "discovery.search_terms": ["a b", "c"],
@@ -255,9 +260,28 @@ def test_token_persists_privately(tmp_path: Path) -> None:
     assert dashboard.load_token(path, rotate=True) != first
 
 
+def test_service_start_keeps_token_out_of_logs(tmp_path: Path) -> None:
+    import io
+
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    out = io.StringIO()  # not a terminal, like systemd or launchd
+    with patch.object(dashboard, "load_token", return_value=TOKEN), \
+            patch.object(dashboard, "make_server", return_value=Server()), \
+            patch.object(sys, "argv", ["dashboard"]), patch.object(sys, "stdout", out):
+        dashboard.main()
+    assert TOKEN not in out.getvalue() and "http://127.0.0.1:8787 (token in data/dashboard_token)" in out.getvalue()
+
+
 if __name__ == "__main__":
     for test in (test_guards_and_review_flow, test_media_upload_and_preview, test_reports_and_health,
-                 test_settings_runs_and_private_tools, test_token_persists_privately):
+                 test_settings_runs_and_private_tools, test_token_persists_privately,
+                 test_service_start_keeps_token_out_of_logs):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))
     print("dashboard tests passed")
