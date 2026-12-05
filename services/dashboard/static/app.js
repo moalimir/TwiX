@@ -14,7 +14,7 @@ window.addEventListener("hashchange", () => location.reload());
 
 const state = {
   view: "overview", overview: null, queue: [], scope: "open", selected: null, lookup: null,
-  activityTab: "decided", draftDirty: false, busy: false, alerts: localStorage.getItem("twix-alerts") === "on",
+  activityTab: "decided", draftDirty: false, pendingActions: 0, alerts: localStorage.getItem("twix-alerts") === "on",
   seen: null, authFailed: false, ask: null, askText: "", askBad: null, expanded: new Set(), activityQuery: "", openLogs: new Set(), settingsSection: "Discovery", settingsQuery: "",
 };
 const $ = (id) => document.getElementById(id);
@@ -61,10 +61,11 @@ function toast(message, kind = "ok") {
   setTimeout(() => el.remove(), kind === "bad" ? 8000 : 4500);
 }
 
-// One mutation at a time: repeated clicks or key presses cannot double-submit.
+// Only emergency stops may start while another mutation is pending.
 async function act(path, body, { quiet = false } = {}) {
-  if (state.busy) return null;
-  state.busy = true;
+  const stop = path === "/api/control/pause" || path === "/api/control/killswitch";
+  if (state.pendingActions && !stop) return null;
+  state.pendingActions++;
   document.body.classList.add("busy");
   try {
     const res = await api(path, body);
@@ -74,8 +75,8 @@ async function act(path, body, { quiet = false } = {}) {
     toast(e.message, "bad");
     return null;
   } finally {
-    state.busy = false;
-    document.body.classList.remove("busy");
+    state.pendingActions--;
+    document.body.classList.toggle("busy", state.pendingActions > 0);
     await refresh();
   }
 }
@@ -1077,8 +1078,8 @@ async function loadAsk() {
 }
 
 async function askRun(path, body, busyText, btn) {
-  if (state.busy) return null;
-  state.busy = true;
+  if (state.pendingActions) return null;
+  state.pendingActions++;
   document.body.classList.add("busy");
   const label = btn?.textContent;
   if (btn) { btn.disabled = true; btn.textContent = busyText; }
@@ -1088,8 +1089,8 @@ async function askRun(path, body, busyText, btn) {
     toast(e.message, "bad");
     return null;
   } finally {
-    state.busy = false;
-    document.body.classList.remove("busy");
+    state.pendingActions--;
+    document.body.classList.toggle("busy", state.pendingActions > 0);
     if (btn) { btn.disabled = false; btn.textContent = label; }
     await loadAsk();
     if (state.view === "ask") render();
@@ -1228,7 +1229,7 @@ async function refresh(force = false) {
     setConn(true, `Updated ${new Date().toLocaleTimeString()}`);
     // Don't redraw under the operator's cursor while they are typing or mid-edit.
     const typing = ["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement?.tagName);
-    if (state.view === "ask" && !typing && !state.busy) await loadAsk();
+    if (state.view === "ask" && !typing && !state.pendingActions) await loadAsk();
     if (force || state.view === "overview" || ((state.view === "review" || state.view === "ask") && !typing && !state.draftDirty)) render();
   } catch (e) {
     if (seq !== refreshSeq) return;

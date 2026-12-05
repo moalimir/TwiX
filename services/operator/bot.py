@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -526,6 +526,8 @@ def _plan_button(action: str, plan_id: int, cfg: dict) -> str:
 
 
 async def on_plan_button(update, context):
+    if not _operator(update):
+        return
     query = update.callback_query
     parts = (query.data or "").split(":")
     plan_id = _queue_id(parts[2]) if len(parts) == 3 else None
@@ -534,7 +536,8 @@ async def on_plan_button(update, context):
         return await query.answer("Unavailable action")
     await query.answer("Running…" if action == "run" else "Cancelling…")
     bot_data = context.application.bot_data
-    async with bot_data["draft_lock"]:  # a plan may draft; one model call at a time
+    # Running a plan can draft. Cancelling only updates its queue state.
+    async with bot_data["draft_lock"] if action == "run" else nullcontext():
         text = await asyncio.to_thread(_plan_button, action, plan_id, bot_data["cfg"])
     await query.edit_message_text(text[:4000])
 
@@ -543,8 +546,6 @@ async def on_button(update, context):
     if not _operator(update):
         return
     query = update.callback_query
-    if (query.data or "").startswith("plan:"):
-        return await on_plan_button(update, context)
     action, _, raw_id = (query.data or "").partition(":")
     raw_id, _, revision = raw_id.partition(":")
     qid = _queue_id(raw_id)
@@ -589,6 +590,7 @@ def build_app(cfg: dict):
                      ("like", cmd_reaction), ("bookmark", cmd_reaction), ("response", cmd_response),
                      ("follow", cmd_relationship), ("unfollow", cmd_relationship), ("ask", cmd_ask)]:
         app.add_handler(CommandHandler(name, fn, block=name not in ("draft", "draft_public", "reply_help", "health", "ask")))
+    app.add_handler(CallbackQueryHandler(on_plan_button, pattern=r"^plan:", block=False))
     app.add_handler(CallbackQueryHandler(on_button))
     # Keep pause and kill-switch commands responsive while Telegram downloads an image.
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ingest_media, block=False))
