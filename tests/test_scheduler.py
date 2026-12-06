@@ -1,4 +1,4 @@
-"""Assert-based tests for the operator state machine — no Telegram, no XActions.
+"""Assert-based tests for the operator state machine — offline with fake executors.
 
 Run standalone:  python tests/test_scheduler.py   (also works under pytest)
 """
@@ -23,7 +23,7 @@ CFG = {
                           "unfollows_per_day": 1, "cooldown_minutes": [0, 0]},
                 "away": {"writes_per_day": 6, "follows_per_day": 0, "warmups_per_day": 1,
                          "cooldown_minutes": [0, 0]}},
-    "execution": {"dry_run": True, "scheduler_tick_minutes": [3, 5], "xactions": {}},
+    "execution": {"dry_run": True, "scheduler_tick_minutes": [3, 5]},
 }
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 PAST = (NOW - timedelta(minutes=5)).isoformat()
@@ -142,7 +142,7 @@ def test_dispatch_live_success(tmp_path: Path):
 def test_dispatch_error_trips_breaker(tmp_path: Path):
     con = _con(tmp_path)
     qid = _add(con, status="APPROVED")
-    res = scheduler.dispatch_one(con, CFG, lambda row, cfg, c: {"error": "xactions_not_installed"}, NOW)
+    res = scheduler.dispatch_one(con, CFG, lambda row, cfg, c: {"error": "adapter_not_installed"}, NOW)
     assert res["status"] == "failed"
     assert con.execute("SELECT status FROM action_queue WHERE id=?", (qid,)).fetchone()[0] == "FAILED"
     assert con.execute("SELECT mode, breaker_reason FROM system_state WHERE id=1").fetchone()[0] == "PAUSED"
@@ -214,7 +214,7 @@ def test_restart_recovers_claim_and_serializes_dispatch(tmp_path: Path):
 def test_ambiguous_results_pause_for_reconciliation(tmp_path: Path):
     con = _con(tmp_path)
     for result, reason in (({}, "execution_unconfirmed"),
-                           ({"error": "xactions_timeout", "uncertain": True}, "xactions_timeout"),
+                           ({"error": "adapter_timeout", "uncertain": True}, "adapter_timeout"),
                            ({"error": "http_429", "uncertain": True}, "http_429")):
         qid = _add(con)
         res = scheduler.dispatch_one(con, CFG, lambda *_: result, NOW)

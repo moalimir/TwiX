@@ -216,29 +216,35 @@ def relationship_ready(con, action: str, user_id: str | None) -> bool:
                                WHERE action_type='unfollow' AND target_user_id=?)""",
             (user_id, user_id),
         ).fetchone() is not None
+    # A follow needs a fitting candidate that answered a warm-up, or one that already follows us.
     return con.execute(
-        """SELECT 1 FROM candidates c JOIN warmup_responses r ON r.user_id=c.user_id
-           JOIN execution_ledger l ON l.id=r.warmup_ledger_id AND l.target_user_id=c.user_id
-           WHERE c.user_id=? AND c.fit_score>0 AND c.followed_at IS NULL
-             AND l.action_type IN ('like','reply') AND r.recorded_at>=l.executed_at""",
+        """SELECT 1 FROM candidates c WHERE c.user_id=? AND c.fit_score>0 AND c.followed_at IS NULL
+             AND (c.follows_us_at IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM warmup_responses r
+                 JOIN execution_ledger l ON l.id=r.warmup_ledger_id AND l.target_user_id=c.user_id
+                 WHERE r.user_id=c.user_id AND l.action_type IN ('like','reply')
+                   AND r.recorded_at>=l.executed_at))""",
         (user_id,),
     ).fetchone() is not None
 
 
-def enqueue_relationship(con, action: str, user_id: str) -> int | None:
-    if action not in ("follow", "unfollow"):
+def enqueue_relationship(con, action: str, user_id: str, *, source: str = "manual",
+                         status: str = "PENDING_REVIEW") -> int | None:
+    if action not in ("follow", "unfollow") or status not in ("PENDING_REVIEW", "APPROVED"):
         raise ValueError("invalid relationship action")
     with con:
         con.execute("BEGIN IMMEDIATE")
         if not relationship_ready(con, action, user_id):
             return None
         cur = con.execute(
-            """INSERT INTO action_queue (action_type, target_user_id, autonomy_tier, source, strategy)
-               SELECT ?, ?, 3, 'manual', ?
+            """INSERT INTO action_queue (action_type, target_user_id, autonomy_tier, source, strategy, status)
+               SELECT ?, ?, 3, ?, ?, ?
                WHERE NOT EXISTS (SELECT 1 FROM action_queue WHERE action_type=? AND target_user_id=?
                    AND status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED',
                                   'EXECUTING','EXECUTION_UNKNOWN','EXECUTED'))""",
-            (action, user_id, "warm_then_follow" if action == "follow" else None, action, user_id),
+            (action, user_id, source,
+             "warm_then_follow" if action == "follow" and source != "followback" else None,
+             status, action, user_id),
         )
     return cur.lastrowid if cur.rowcount else None
 

@@ -1,0 +1,8 @@
+# Optional TwiX browser engines (execution.browser.engine). The default, zendriver,
+# is in requirements.txt. Install the one you switch to:
+#   pip install -r requirements-engines.txt
+# patchright: fallback engine on installed Chrome.
+# cloakbrowser: for servers. The wrapper is MIT; its browser binary is proprietary, downloads from
+# CloakHQ on first launch, and needs your own license key (python -m cloakbrowser login).
+patchright==1.64.4
+cloakbrowser==0.8.0

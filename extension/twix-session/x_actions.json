@@ -1,0 +1,38 @@
+{
+  "_note": "X web page hooks shared by scripts/browser_adapter.py (Patchright) and the extension. Unverified against live X: update here when X changes its page.",
+  "urls": {
+    "home": "https://x.com/home",
+    "login": "https://x.com/i/flow/login",
+    "status": "https://x.com/i/status/{tweet_id}",
+    "user": "https://x.com/i/user/{user_id}",
+    "post": "https://x.com/intent/post?text={text}",
+    "reply": "https://x.com/intent/post?in_reply_to={tweet_id}&text={text}"
+  },
+  "selectors": {
+    "account": "[data-testid='SideNav_AccountSwitcher_Button']",
+    "tweet": "article:has(a[href$='/status/{tweet_id}'] time)",
+    "composer": "[data-testid='tweetTextarea_0']",
+    "send": "[data-testid='tweetButton'], [data-testid='tweetButtonInline']",
+    "file_input": "input[data-testid='fileInput']",
+    "like": "[data-testid='like']",
+    "liked": "[data-testid='unlike']",
+    "bookmark": "[data-testid='bookmark']",
+    "bookmarked": "[data-testid='removeBookmark']",
+    "retweet": "[data-testid='retweet']",
+    "quote": "[role='menu'] a[href='/compose/post']",
+    "follow": "[data-testid='{user_id}-follow']",
+    "following": "[data-testid='{user_id}-unfollow']",
+    "confirm": "[data-testid='confirmationSheetConfirm']",
+    "sent_link": "[data-testid='toast'] a[href*='/status/']",
+    "challenge": "iframe[src*='arkoselabs'], iframe[src*='captcha'], iframe[src*='challenges.cloudflare']"
+  },
+  "challenge_paths": [
+    "/account/access",
+    "/account/locked",
+    "/i/flow/login",
+    "/login",
+    "/i/flow/consent",
+    "/i/flow/single_sign_on"
+  ],
+  "create_tweet": "/CreateTweet"
+}

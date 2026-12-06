@@ -58,7 +58,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | Layer | Technology | Role |
 | --- | --- | --- |
 | Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
-| Execution / write | Dry-run backend and adapter interface | The browser-backed scaffold is unverified. Supported live public publishing is a separate milestone. |
+| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Zendriver (default, desktop), CloakBrowser (servers), or Patchright (fallback), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. The PRD defines a separate supported-API release milestone. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
 | Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
 | Control plane | Telegram bot + local dashboard | Phone-friendly draft cards with inline controls and operational commands; a loopback desktop console for review, control, reports, and health. |
@@ -82,13 +82,17 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | **AWAY** | No human interaction for 24h. | Caps cut ~40–50%, stricter auto-release threshold, follows paused. |
 | **PAUSED** | Any circuit breaker trips. | All outbound writes halted until a human clears the breaker. |
 
-## 8. Honest risk statement
+## 8. Discovery and publishing risks
 
-Unofficial discovery carries platform and maintenance risk. X prohibits
-scripted website automation and places additional requirements on automated
-replies. Private previews stay in Terminal and public drafts require review.
-Review the rules and any required approvals before enabling public publishing
-through a supported API. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+The worker and auditor use twscrape to make authenticated reads from X.
+Separate credentials keep the primary publishing session out of discovery.
+X can still restrict or suspend accounts, and TwiX has no measured ban rate.
+The same risk applies to browser automation. X generally requires written
+permission for scraping and explicitly prohibits scripting its website.
+[X Terms of Service](https://x.com/en/tos) · [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+
+Operators can use the existing public-excerpt drafting workflow and publish
+manually without running discovery or the auditor. See the [operator guide](../README.md#phase-1-discovery-setup).
 
 ## 9. Related documents
 

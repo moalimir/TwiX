@@ -49,7 +49,7 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
           │    - optional critic         │     ┌──────────────────────────┐
           └──────────────┬───────────────┘     │  action adapter          │
                          │ burner sessions      │  dry-run by default      │
-                         ▼                      │  live adapter unset      │
+                         ▼                      │  browser path selected   │
                   ┌──────────────┐              │  no private messages     │
                   │  X (read)    │              └──────────┬───────────────┘
                   └──────────────┘                         ▼
@@ -98,7 +98,10 @@ delivery order and checks.
 - **Search collector:** runs operator-defined narrow keyword queries for the chosen domain. List and search results share the English, original-post, age, and configurable early-traction filter. Velocity is observed likes + replies + twice bookmarks per minute since posting. A post appearing in both sources is enriched once per cycle by tweet ID.
 - **Context enricher:** for eligible posts up to 45 minutes old that meet the velocity threshold, stores the author bio and fetches up to five existing replies. Each observed reply contributes its posting time to candidate recency. Fresh originals outside the traction or follower range can refresh stored author and velocity metadata. The worker only drafts from enriched rows that meet the current thresholds.
 - **Primary account baseline:** when `discovery.primary_handle` is set, a burner reads that public profile once per cycle and records the follower count and sample time in `system_state`. Discovery never uses the primary account's authenticated browser or cookies. An unavailable count or a transient connection failure allows fresh originals to be recorded while enrichment and drafting are skipped. A prior sample remains available for diagnosis.
-- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), last observed reply time, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down). The eligible follower range is the inclusive intersection of configured 2–20× relative bounds and the configurable absolute 300–15,000 safety band. An empty intersection yields no targets. Each fresh primary sample rescores existing candidates, preserving out-of-range records with a zero fit score. Without a configured public handle, the existing absolute range remains available for compatibility. No extra per-candidate profile calls are needed; observed replies supply recency.
+- **Candidate harvester:** extracts active commenters from mid-tier threads; records follower count, following/follower ratio (target 0.5–1.8), last observed reply time, and a *reciprocity signal* (did they recently reply to a sub-5k-follower account — evidence they engage down). The eligible follower range is the inclusive intersection of configured 2–20× relative bounds and the configurable absolute 300–15,000 safety band. An empty intersection yields no targets. Each fresh primary sample rescores existing candidates, preserving out-of-range records with a zero fit score. Without a configured public handle, the existing absolute range remains available for compatibility. Observed replies supply recency.
+- **Candidate fit (0–1):** interest is required: distinct `candidates.interest_terms` in the bio count fully and in the reply half (sticky, never lowered). Score = 0.35 × interest + 0.3 × mutual + 0.2 × ratio + 0.15 × reciprocity, zero outside `candidates.follow_band` (default 100–15,000). That band is separate from the reply-target band because small accounts follow back most. Ratio credit is full near 1:1 (0.8–1.25) and 0.6 elsewhere in `ff_ratio_range`. Mutual is the share of an account's recent followings that also follow it, from two capped burner reads (`mutual_sample` each, newest first); an 80% overlap earns full credit and an unchecked account counts as neutral. Each worker cycle checks up to `mutual_checks_per_cycle` candidates (accounts that followed us back first, then interested unfollowed ones by fit) and rechecks after `mutual_recheck_days`.
+- **Hub expansion:** an account that followed us back, or one whose mutual share reaches `hub_min_mutual` (default 0.8), is a hub. Up to `hub_expand_limit` of its interested, in-band followers from the sample already read become candidates with `found_via = hub:<id>`, at no extra read cost; the primary account is skipped. Candidates found without a post get one recent-post lookup (`warmup_lookups_per_cycle`), and only accounts with an original in `active_days` receive an automatic warm-up like. Auto warm-up likes start at `min_fit_score`.
+- **Follow-back:** the worker reads the primary's newest followers (`followback.scan_limit`, at most every `poll_minutes`, one burner read) and decides each new follower once in `followers_seen`. Any spam sign skips it: default avatar, empty bio, account younger than `min_account_days`, fewer than `min_posts` posts or `min_followers` followers, following more than `max_ff_ratio` times its followers, a handle ending in six or more digits, or a `spam_terms` bio term. A follower below `min_fit_score` (fit needs an interest term in the bio) is off-topic. The rest become candidates (`found_via = follower`, `follows_us_at` set) with a tier-3 follow queued for review, or approved when `followback.auto_approve` is on. Such a follow needs no warm-up; the usual follow caps, dry run, and breakers still apply. The first scan only records current followers unless `include_existing`. Follow-backs are left out of the warm-then-follow strategy reward.
 - **Persistence:** network reads complete before short SQLite write transactions. This leaves the operator able to pause execution while discovery awaits X.
 - Watched-account quotes use the same reply snapshots for drafting and novelty checks. Their Tier 3 review window ends `watched_max_age_minutes` after the source was published. Legacy curated quotes without a deadline expire on the scheduler's next active tick.
 - When the last primary follower count gives an empty target range, `/status` points the operator to curated quotes and sourced originals.
@@ -126,15 +129,16 @@ delivery order and checks.
 ### 3.3a Desktop dashboard (optional)
 - `services/dashboard` serves a local operator console on `127.0.0.1` with the same powers as the bot: review (approve by content revision, edit, hold, drop), pause, resume, kill switch, mode, reconcile, content submission, read-only activity and config, and the `/health` probes.
 - It writes queue and state rows through `queue_ops` and `services/operator/controls.py` (pause, kill switch, resume, mode, reconcile, and the queue and X ID checks), the same functions the bot and the assistant call. It never invokes the executor, so the scheduler stays the sole dispatcher.
+- Dashboard-only live dispatch requires an absent Telegram token and an explicit `execution.live_without_telegram` opt-in. Timed release needs a delivered Telegram card, so the scheduler takes approved rows. The worker can create an approved follow-back row when `followback.auto_approve` is enabled. The Health “Live writes” row checks the command executable and control-surface configuration. The dedicated browser session check is under **Run now**.
 - Code layout: `main.py` is the HTTP layer, `read.py` builds the read models, and `actions.py` holds the mutations. The page is plain classic scripts in `static/js/`, one per view, loaded in order by `index.html`.
 - Every API call needs the install token (`X-TwiX-Token` header, stored 0600 in `data/dashboard_token`, rotated with `--new-token`) and a loopback `Host` header. POSTs must be JSON within a size limit. Responses carry a strict CSP, and the page renders scraped and drafted text as plain text only.
 - Editing a draft holds it first, and approval must name the current content revision, so a stale tab cannot approve changed text.
 - Media uploads are checked by magic bytes and size (5 MB), stored content-addressed in the media folder, and pass the same caption lint as Telegram media posts.
 - Reports are read-only aggregates over the queue, ledger, audit log, outcomes, candidates, and follower snapshots.
 - Only actions update `last_human_interaction_at`; an open, auto-refreshing tab does not keep the system out of AWAY.
-- Settings: an allow-list of validated keys is written to `config/settings.local.yaml` (gitignored, 0600), which `services.common.config.settings()` deep-merges over `settings.yaml`. `execution.dry_run`, auto-release, `content.tier1_live_enabled`, and `execution.xactions.command` are not editable there. Long-running services read settings at start.
-- Runs: one-shot discovery and audit passes start the same CLI entry points as child processes; none has a write path to X.
-- The discovery session form stores burner cookies in `data/accounts.db` (0600) through twscrape, like `scripts/add_account.py`. Values are never echoed or logged.
+- Settings: an allow-list of validated keys is written to `config/settings.local.yaml` (gitignored, 0600), which `services.common.config.settings()` deep-merges over `settings.yaml`. `execution.dry_run`, auto-release, and `content.tier1_live_enabled` are not editable there. Long-running services read settings at start.
+- **Run now** starts one-shot discovery and audit passes. The browser sign-in and identity check jobs use the dedicated TwiX Chrome profile. Neither browser job dispatches a queued action.
+- Discovery sessions use the twscrape CLI helper. The extension uses the numeric primary account ID when claiming work.
 - Private reply previews return the draft to the browser only; nothing reaches the queue, logs, or disk.
 - Health flags a primary handle that is also a discovery burner: acceptable for dry-run tests, never for live writes.
 
@@ -161,7 +165,7 @@ Polls on jittered 3–5 minute intervals. Claims occur within configured local w
 
 The scheduler honors `scheduled_for`. Evergreen originals are unscheduled manual posts. They fill quiet windows after ready discovery actions, with a configurable minimum spacing. Unscheduled originals prefer the best waking hour from historical one-hour post outcomes when engagement data is available. `DRY_RUN` is terminal and produces an audit record without spending ledger capacity.
 
-The existing dry-run scaffold models capped reactions and relationship actions. The normal follow queue requires an operator-recorded response attached to a confirmed warm-up ledger entry for the same candidate. This rollout leaves Tier 1 live reactions and proactive following disabled.
+Follow eligibility requires positive fit and either a recorded response to a confirmed warm-up for the same candidate or a recorded observation that the candidate already follows the primary. Reciprocal follow proposals enter Tier 3 review by default. Dry-run applies to all actions and live Tier 1 reactions have a separate opt-in.
 
 
 
@@ -169,14 +173,82 @@ Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `out
 
 ### 3.5 Action adapter contract
 
-The current executor has a dry-run backend and an unconfigured XActions CLI
-scaffold. The rollout requires a supported X API path, verified publishing
-identity, and action-specific policy review. Manual sending is available in X.
-See [X automation rules](https://help.x.com/en/rules-and-policies/x-automation).
+Dry-run is the default. The scheduler launches one of two built-in adapters
+when live execution is explicitly enabled.
 
-The configured CLI adapter must exit successfully and print one JSON object to stdout. For a reply, quote, or post, return `{"tweet_id":"12345"}` with the newly published ID. For an action that creates no tweet, return `{"ok":true}`. The `{target}` placeholder passes the user ID for follow or unfollow and the tweet ID for other targeted actions. Adapters can also use `{target_user_id}` and `{target_tweet_id}` explicitly. A timeout, missing confirmation, or nonzero exit after launch can leave the external result uncertain and triggers reconciliation. The dispatcher uses `synchronous=FULL` so the claim is durable before the adapter starts.
+- `browser` drives a dedicated primary profile through one of three engines
+  (`execution.browser.engine`). The sign-in and identity check jobs are
+  available under Health.
+- `extension` passes a job through the dashboard relay to the primary Chrome
+  profile. The relay checks the account ID against `execution.extension_primary_id`.
+  Upgrades can reuse the previously verified primary binding when its handle
+  still matches. The extension only reads the account-ID cookie for claiming
+  work. Login credentials stay in the profile.
 
-A standalone `{media}` argument expands to one argv entry per attachment in stored order. It contributes zero entries for a text-only action. The scheduler skips media in live mode unless `execution.xactions.media_upload_verified` is explicitly `true` and the command contains one standalone `{media}` argument after the executable. That flag records operator verification of the configured adapter's upload capability. Media posts use the same `tweet_id` confirmation as text posts.
+Both adapters check the signed-in handle against `discovery.primary_handle`.
+Posts, replies and quotes require a new numeric post ID. Other actions require
+an affirmative confirmation. Exit 3 defers an unsent job. Exit 4 pauses on a
+pre-send refusal. A timeout or ambiguous result requires reconciliation.
+The scheduler never automatically switches adapters. Unknown paths fail closed.
+
+The browser path accepts attachment paths in stored order only with
+`execution.browser.media_upload_verified` explicitly enabled. The extension
+accepts text-only posts. Browser selectors live in `extension/twix-session/x_actions.json`.
+
+#### Browser engines
+
+All engines run the same X steps, identity guard and exit codes in
+`scripts/browser_adapter.py`. They differ in how they reach the browser.
+
+| Engine | Browser | Driver | Use |
+| --- | --- | --- | --- |
+| `zendriver` (default) | Installed Google Chrome | Zendriver over raw CDP, no Playwright layer | Desktop default (macOS, Windows, Linux desktop). Lighter, with no injected driver scripts. |
+| `cloakbrowser` | CloakBrowser's patched Chromium | Playwright through the CloakBrowser wrapper | Servers. Its build hides server hardware (software WebGL, missing fonts). Each operator installs it and supplies their own license key; the free key allows one session, which is enough. |
+| `patchright` | Installed Google Chrome | Patchright (patched Playwright) | Fallback on installed Chrome. Open source, no key. |
+
+On a desktop, the `extension` write path is the optional alternative: it acts
+in the operator's own everyday Chrome with no debugging port at all.
+
+On a real Mac, Chrome's own fingerprint is genuine, so the Chrome engines
+fake nothing. On a server without a GPU, Chrome still reports a software
+renderer. Real desktop-class hardware fixes that best; `cloakbrowser` is the
+spoofing option for VPS deployments.
+
+Rules that hold for every engine:
+
+- **One browser per profile.** The adapter records which browser built the
+  profile (`.twix-browser`: `chrome` or `cloakbrowser`) on first use and pauses
+  if the other one is selected. X would otherwise see a new device on the same
+  account. Patchright and Zendriver both drive installed Chrome, so they can
+  swap on one profile. To move between Chrome and CloakBrowser, set a new
+  `profile_dir` and sign in again. The scheduler never switches engines or
+  write paths automatically.
+- **Visible window.** Every engine runs headed. Servers use Xvfb.
+- **Real input.** Clicks and keys are trusted input events with human-paced
+  pauses. No viewport, user-agent, or header overrides on the Chrome engines.
+- **Identity guard before every action.** A challenge page, a signed-out
+  profile, or another account pauses TwiX with nothing sent.
+
+#### Always-on browser
+
+By default the adapter opens the browser for one action and closes it.
+With `execution.browser.cdp_url` set to a loopback address (for example
+`http://127.0.0.1:9222`), the adapter attaches to a browser that
+`scripts/browser_service.py` keeps running, opens one tab, and closes only that
+tab. The service runs under launchd or systemd (`twix-browser`), launches
+the browser on the profile with remote debugging bound to `127.0.0.1`
+(installed Chrome with no automation flags, or CloakBrowser through its wrapper),
+and refreshes `x.com/home` every `keepalive_minutes` (jittered) so the session
+stays fresh. It logs the signed-in handle on each refresh and never sends
+anything. A crash in TwiX leaves the session alive. Chrome 136 and later refuse
+remote debugging on the default Chrome profile, so the service always uses the
+dedicated `profile_dir`.
+
+The debugging port controls the signed-in session. The adapter and the service
+refuse non-loopback addresses. Reach a remote server through an SSH tunnel.
+
+In attach mode, CloakBrowser's wrapper-level humanize does not apply, because
+the adapter connects through plain Playwright. TwiX's own paced input still does.
 
 ### 3.6 Auditor (timer)
 
@@ -197,7 +269,7 @@ Phase-1 essential tables: `action_queue`, `execution_ledger`, `system_state`. Th
 Normalized tweet payloads, author metadata including observed follower count, top-5 reply snapshots, velocity metrics, ingestion timestamp. List and search duplicates resolve to one row by tweet ID. A later observation can fill an older row whose author follower count is unknown.
 
 ### `candidates`
-Follow-back prospects: fit score, follower band, following/follower ratio, `last_posted_at` from an observed reply, reciprocity signal, warm-up status (liked/replied before follow), 14-day follow-back check.
+Follow-back prospects: fit score, interest score, sampled mutual-follow ratio and check time, follower band, following/follower ratio, `last_posted_at` from an observed reply, reciprocity signal, warm-up status (liked/replied before follow), 14-day follow-back check.
 
 ### `action_queue` (core work queue)
 | Column | Notes |
@@ -268,13 +340,18 @@ publishing identity and stop on a mismatch.
 
 ### 6.3 Privilege separation
 
-Models return text to application code. Only the scheduler invokes a live
-adapter. The Telegram bot and the desktop dashboard change queue and state rows only. Difficult replies require enforced harness isolation with no tools,
+Models return text to application code. Only the scheduler dispatches queued
+actions. The bot and dashboard expose review and control operations. The dashboard
+relays scheduler-created jobs to the extension.
+Difficult replies require enforced harness isolation with no tools,
 inherited MCP connections, or retained transcripts. A working directory alone
 does not isolate credentials or files.
 
 ### 6.4 Secrets
-Burner cookies, the dry-run by default     , LLM API keys, and the Telegram token live in a local config/secret store, never logged, never sent to any LLM.
+The burner pool and primary Chrome profiles contain
+account credentials. Keep them local and out of version control, logs, and model
+inputs. The always-on browser's debugging port grants the same access, so it
+binds to `127.0.0.1` only. TwiX never reads a CloakBrowser license key. The services read model API keys and the Telegram token from their environment.
 
 ## 7. End-to-end lifecycle
 
@@ -325,16 +402,28 @@ x-growth-engine/            # repo root (dir: TwiX)
 │   └── auditor/             # visibility + reach checks
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
-│   └── refresh_cookies.sh   # discovery session notes
-└── deploy/systemd/          # worker, operator, dashboard, auditor and audit timer
+│   ├── add_account.py       # discovery account setup
+│   ├── browser_adapter.py   # browser write path: zendriver | cloakbrowser | patchright
+│   └── browser_service.py   # optional always-on browser with session keep-alive
+└── deploy/systemd/          # worker, operator, dashboard, auditor, audit timer, browser
 ```
 
 ## 10. Dependency management
 
 `twscrape` depends on changing X behavior. Test dependency upgrades in a
 throwaway environment and verify discovery before changing a running setup.
-Pin any harness or live adapter when selected and test its isolation and
-error handling before upgrades.
+`requirements.txt` pins Zendriver to 0.18.1 for the default engine. The
+optional engines are pinned in `requirements-engines.txt` (CloakBrowser 0.8.0,
+Patchright 1.64.4). Every engine is imported only when selected. The Chrome engines use the separately installed
+Google Chrome. Check identity, confirmation and error handling when any of
+these components changes.
+
+Licensing of the optional engines: Zendriver is AGPL-3.0. CloakBrowser's
+wrapper is MIT, but its browser binary is proprietary. It needs a CloakHQ
+license key, checks it with cloakbrowser.dev on every launch, and may not be
+redistributed. TwiX never bundles the binary or a key. Each operator installs
+it from CloakHQ and keeps the key in CloakBrowser's own environment variable
+or key file. A license failure pauses TwiX with nothing sent.
 
 **Algorithm scorer.** The [pinned xAI source](../vendor/x-algorithm/README.md) provides the value-model weights and arithmetic. TwiX supplies engagement estimates for the candidate and reads the weights from the vendored defaults. The production checkpoint and viewer history are unavailable. Update to a reviewed upstream revision and rerun the ranker fixtures before changing the pin.
 

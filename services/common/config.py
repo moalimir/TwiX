@@ -1,9 +1,12 @@
 """Shared config + secret loading for TwiX services."""
 from __future__ import annotations
 
+import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml  # PyYAML
 
@@ -75,3 +78,50 @@ def secret(name: str) -> str:
     if not val:
         raise RuntimeError(f"missing required secret: {name} (set it in .env)")
     return val
+
+
+def extension_primary_id(cfg: dict) -> str | None:
+    configured = cfg.get("execution", {}).get("extension_primary_id")
+    if configured is not None:
+        return str(configured) if re.fullmatch(r"[1-9][0-9]{0,19}", str(configured)) else None
+    # Preserve previously verified primary bindings on upgrade.
+    try:
+        roles = json.loads((ROOT / "data/sessions.json").read_text())
+    except (OSError, ValueError):
+        return None
+    handle = (cfg.get("discovery", {}).get("primary_handle") or "").lstrip("@").lower()
+    if isinstance(roles, dict):
+        for uid, role in roles.items():
+            if isinstance(role, dict) and role.get("role") == "primary" and str(role.get("handle")).lower() == handle:
+                return uid
+    return None
+
+
+BROWSER_ENGINES = ("zendriver", "patchright", "cloakbrowser")  # each is also its Python module name
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def browser_engine(cfg: dict) -> str | None:
+    """The browser write path's engine; None when the setting names an unknown engine."""
+    engine = ((cfg.get("execution") or {}).get("browser") or {}).get("engine") or "zendriver"
+    return engine if engine in BROWSER_ENGINES else None
+
+
+def browser_cdp_url(cfg: dict) -> str | None:
+    """The always-on browser's CDP URL, or None to open a browser per action.
+
+    Raises ValueError unless it is a loopback http/ws address with a port: the port controls
+    the signed-in primary session, so it must never be reachable from the network.
+    """
+    url = ((cfg.get("execution") or {}).get("browser") or {}).get("cdp_url")
+    if not url:
+        return None
+    parts = urlsplit(str(url))
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if parts.scheme not in ("http", "ws") or parts.hostname not in LOOPBACK or not port \
+            or parts.username or parts.password:
+        raise ValueError("execution.browser.cdp_url must be a loopback address such as http://127.0.0.1:9222")
+    return f"{parts.scheme}://{parts.netloc}"

@@ -87,6 +87,8 @@ def _rewards(con: sqlite3.Connection, content: list) -> dict[str, list[bool]]:
     follows = [bool(result) for (result,) in con.execute(
         """SELECT c.followed_back FROM candidates c WHERE c.followed_back IN (0,1)
            AND datetime(c.followback_checked_at)>=datetime(c.followed_at,'+14 days')
+           -- follow-backs to accounts that already followed us would inflate the warm-up reward
+           AND (c.follows_us_at IS NULL OR datetime(c.follows_us_at)>datetime(c.followed_at))
            AND EXISTS (SELECT 1 FROM execution_ledger l WHERE l.action_type='follow' AND l.target_user_id=c.user_id)
            ORDER BY c.followback_checked_at DESC LIMIT 200"""
     )]

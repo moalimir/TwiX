@@ -33,6 +33,11 @@ async def _cycle(api, cfg, discovery_only):
                 **cfg, "discovery": {**cfg["discovery"], "max_post_age_minutes": policy.max_age_minutes}
             }
             n_posts, n_cand, band = await ingest.run_cycle(api, con, cycle_cfg, enqueue_warmups=not discovery_only)
+            n_mutual, n_hub = await ingest.check_mutuals(api, con, cfg, datetime.now(timezone.utc))
+            n_lookups = await ingest.prepare_warmups(api, con, cfg, datetime.now(timezone.utc),
+                                                     enqueue_warmups=not discovery_only)
+            n_new, n_back = (0, 0) if discovery_only else await ingest.check_new_followers(
+                api, con, cfg, datetime.now(timezone.utc))
             n_drafts = n_quotes = 0
             if not discovery_only and band is not None:
                 n_drafts = gate.process_new(con, cfg, follower_band=band, policy=policy)
@@ -40,8 +45,9 @@ async def _cycle(api, cfg, discovery_only):
                 tweets = await ingest.fetch_watched(api, cfg)
                 watched = await ingest.curated_posts(api, con, tweets, datetime.now(timezone.utc), cfg)
                 n_quotes = gate.process_curated(con, watched, cfg)
-            log.info("cycle done — posts=%d candidates=%d drafts=%d quotes=%d",
-                     n_posts, n_cand, n_drafts, n_quotes)
+            log.info("cycle done — posts=%d candidates=%d mutual checks=%d hub finds=%d post lookups=%d "
+                     "new followers=%d follow-backs=%d drafts=%d quotes=%d", n_posts, n_cand, n_mutual, n_hub,
+                     n_lookups, n_new, n_back, n_drafts, n_quotes)
     except Exception as e:  # ingestion must never crash the loop
         reason = failure_reason(e)
         if reason:

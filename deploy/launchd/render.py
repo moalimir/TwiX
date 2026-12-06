@@ -20,6 +20,11 @@ def render(output: Path, root: Path = ROOT, logs: Path = Path.home() / "Library/
         else:
             job.update(KeepAlive=True, ThrottleInterval=10)
         (output / f"{label}.plist").write_bytes(plistlib.dumps(job))
+    # Optional always-on browser: load it only after setting execution.browser.cdp_url.
+    job = {"Label": "local.twix.browser", "WorkingDirectory": str(root), "RunAtLoad": True,
+           "ProgramArguments": [str(root / ".venv/bin/python"), "scripts/browser_service.py"],
+           "StandardErrorPath": str(logs / "browser.log"), "KeepAlive": True, "ThrottleInterval": 30}
+    (output / "local.twix.browser.plist").write_bytes(plistlib.dumps(job))
 
 
 if __name__ == "__main__":

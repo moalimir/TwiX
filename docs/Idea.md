@@ -47,7 +47,7 @@ Hook TwiX's intelligence step (`drafter`, `screen`, `critic`) to an existing age
    - Add a `harness` provider in `services/intelligence/llm.py` where `complete()` invokes a headless harness CLI (or Python SDK) in single-turn, non-interactive mode from an isolated empty working directory with tools disabled.
 2. **Harness automation as the worker scheduler (harness-driven):**
    - Because `worker` and `operator` decouple cleanly through `data/state.db`, a scheduled harness automation (e.g., Antigravity `/schedule` / cron) runs `python -m services.worker.main --discovery-only --once`, evaluates unqueued `discovered_posts` rows, and hands proposals back through Python's deterministic `gate.py` validation (linter, embeddings, schema checks) into `action_queue` as `PENDING_REVIEW`.
-   - `services/operator/main.py` stays completely unchanged as the sole Telegram + XActions dispatch authority.
+   - `services/operator/main.py` stays completely unchanged as the sole scheduler dispatch authority.
 
 ### Critical invariants and risks
 

@@ -11,7 +11,7 @@ mode:
   away_after_hours: 24         # idle hours before switching to AWAY
 
 discovery:
-  primary_handle: null         # public handle to size targets via a burner profile lookup
+  primary_handle: null         # sizes reply targets through a burner and identifies the primary for browser writes
   list_id: null                # your private X List numeric ID (required for list polling)
   list_poll_minutes: 25        # jittered 20-30
   list_limit: 40               # tweets fetched per list poll
@@ -26,8 +26,33 @@ discovery:
 
 candidates:
   follower_band: [300, 15000]          # absolute floor/ceiling (safety)
-  target_follower_multiplier: [2, 20]  # reply/follow targets relative to YOUR follower count
-  ff_ratio_range: [0.5, 1.8]           # following / follower
+  target_follower_multiplier: [2, 20]  # reply targets relative to the primary's follower count
+  ff_ratio_range: [0.5, 1.8]           # following / follower; 0.8-1.25 (near 1:1) scores highest
+  follow_band: [100, 15000]            # follower range for follow-back prospects (small accounts follow back most)
+  interest_terms: ["AI", "LLM", "LLMs", "machine learning", "deep learning", "inference", "GPU",
+                   "agents", "open source", "Ollama", "vLLM", "PyTorch", "fine-tuning", "RAG"]
+  min_fit_score: 0.55                  # auto warm-up likes start at this fit (0-1)
+  mutual_checks_per_cycle: 3           # candidates whose followings/followers are sampled per cycle
+  mutual_sample: 200                   # recent followings and followers read per check
+  mutual_recheck_days: 30
+  hub_min_mutual: 0.8                  # follows back this share of followers: its followers become candidates
+  hub_expand_limit: 40                 # candidates added per hub (from the follower sample already read)
+  warmup_lookups_per_cycle: 2          # recent-post lookups for candidates found without a post
+  active_days: 14                      # skip warm-ups for accounts with no original post in this window
+
+followback:                            # follow back new followers that are real, interested accounts
+  enabled: true                        # scans the primary's newest followers through a burner
+  auto_approve: false                  # true: queued follow-backs skip review (daily follow caps still apply)
+  include_existing: false              # false: the first scan only records current followers
+  poll_minutes: 60
+  scan_limit: 100                      # newest followers read per scan
+  min_fit_score: 0.4                   # candidate fit needed (needs an interest term in the bio)
+  min_account_days: 30                 # spam signs below; any one skips the follower
+  min_posts: 20
+  min_followers: 10
+  max_ff_ratio: 5                      # following more than this many times their followers
+  spam_terms: ["f4f", "follow4follow", "follow back", "followback", "airdrop", "giveaway", "forex",
+               "onlyfans", "nsfw", "dm for promo", "promo"]
 
 gate:
   reply_length: [40, 240]      # chars
@@ -81,13 +106,21 @@ veto_windows:
 
 execution:
   dry_run: true                    # day-0: log intended writes to audit_log, send nothing
+  live_without_telegram: false     # true: live dispatch with the dashboard as the only control surface
+  write_path: browser              # browser: drives a TwiX-only profile with execution.browser.engine
+                                   # extension: the TwiX extension runs actions in your own Chrome (no media)
+  extension_primary_id: null       # numeric primary account ID for the extension relay
+  browser:
+    engine: zendriver              # zendriver (default) | patchright: both drive installed Chrome on this machine
+                                   # cloakbrowser: servers; needs your own CloakHQ key (free key = one session)
+                                   # a profile keeps its browser: switching Chrome <-> CloakBrowser needs a new profile_dir
+    cdp_url: null                  # loopback CDP URL of scripts/browser_service.py, e.g. http://127.0.0.1:9222; null opens per action
+    keepalive_minutes: 20          # always-on browser: session refresh interval (jittered, min 5)
+    media_upload_verified: false   # applies only to this browser adapter
+    profile_dir: data/browser-profile  # primary account only; sign in with Health → Run now
+    offscreen: true                # place the browser window off screen (set false to sign in on the always-on browser)
   scheduler_tick_minutes: [3, 5]   # jittered
   golden_hour: true                # prefer posting originals when your audience is active
-  xactions:
-    bulk_enabled: false
-    dm_enabled: false
-    command: null          # CLI adapter argv, see ARCHITECTURE §3.5 for JSON confirmation
-    timeout: 120
 
 content:                           # Telegram-submitted / scheduled originals
   reply_help_enabled: false       # opt in to /reply_help for discovered public posts

@@ -8,7 +8,7 @@ const VIEWS = {
   reports: { title: "Reports", sub: "Throughput, acceptance, quality, breakers, strategy and audience", render: renderReports },
   activity: { title: "Activity", sub: "Decisions, ledger, audits, discovery, outcomes and candidates", render: renderActivity },
   compose: { title: "Compose", sub: "Originals, media, drafts, engagement, warm-up responses, reconciliation", render: renderCompose },
-  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and the discovery session", render: renderHealth },
+  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and primary browser checks", render: renderHealth },
   settings: { title: "Settings", sub: "Discovery, schedule, budgets, gate, models, content, learning and audits", render: renderSettings },
 };
 

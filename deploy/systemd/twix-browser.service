@@ -1,0 +1,20 @@
+[Unit]
+Description=TwiX always-on browser — keeps the primary session alive for the browser write path
+After=network-online.target
+Wants=network-online.target
+
+# Optional. Set execution.browser.cdp_url (loopback only) before enabling.
+# Servers have no display: xvfb-run gives the visible window a virtual one.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/twix
+ExecStart=/usr/bin/xvfb-run -a --server-args="-screen 0 1920x1080x24" "%h/.local/share/twix/.venv/bin/python" scripts/browser_service.py
+Restart=always
+RestartSec=30
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

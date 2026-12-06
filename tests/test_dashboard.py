@@ -22,7 +22,6 @@ import init_db
 from services.common import config
 from services.dashboard import editable, jobs, main as dashboard, read
 from services.operator import health, media
-from services.worker import ingest
 
 TOKEN = "test-token-" + "x" * 32
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -182,15 +181,14 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
     init_db.init(db)
     local = tmp_path / "settings.local.yaml"
     commands = {"echo": ("Echo", ["-c", "print('hello from job')"])}
-    with patch.object(config, "LOCAL_PATH", local), patch.object(jobs, "COMMANDS", commands), \
-            patch.object(ingest, "ACCOUNTS_DB", tmp_path / "accounts.db"):
+    with patch.object(config, "LOCAL_PATH", local), patch.object(jobs, "COMMANDS", commands):
         config.settings.cache_clear()
         server, port = _serve(db)
         try:
             view = _call(port, "/api/settings")[1]
             paths = {f["path"] for g in view["groups"] for f in g["fields"]}
             assert "discovery.primary_handle" in paths and "execution.dry_run" not in paths
-            assert {l["path"] for l in view["locked"]} >= {"execution.dry_run", "execution.xactions.command"}
+            assert {l["path"] for l in view["locked"]} >= {"execution.dry_run", "execution.live_without_telegram"}
 
             # Locked and unknown keys are refused; values are validated at the boundary.
             assert _call(port, "/api/settings", {"set": {"execution.dry_run": False}})[0] == 400
@@ -225,12 +223,8 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
             assert _call(port, "/api/private_reply", {"goal": "g", "excerpt": "e"})[0] == 400
             assert _call(port, "/api/private_reply", {"goal": "", "excerpt": "e", "hosted": False})[0] == 400
 
-            # Discovery session: cookies validated, stored privately, never echoed.
-            assert _call(port, "/api/burner", {"username": "bad handle!", "auth_token": "a" * 40, "ct0": "b" * 40})[0] == 400
-            assert _call(port, "/api/burner", {"username": "burner", "auth_token": "x;y", "ct0": "b" * 40})[0] == 400
-            status, res = _call(port, "/api/burner", {"username": "burner_1", "auth_token": "a" * 40, "ct0": "b" * 40})
-            assert status == 200 and "a" * 40 not in json.dumps(res)
-            assert stat.S_IMODE((tmp_path / "accounts.db").stat().st_mode) == 0o600
+            for endpoint in ("paste", "push", "assign", "check"):
+                assert _call(port, f"/api/sessions/{endpoint}", {})[0] == 404
 
             # One-shot jobs run as child processes and report their output.
             assert _call(port, "/api/jobs/nope", {})[0] == 404
@@ -249,6 +243,12 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
     # A primary account that is also a burner is flagged.
     cfg = {"discovery": {"primary_handle": "@Burner_1"}}
     assert health.identity_overlap(cfg, {"burner_1"}) and not health.identity_overlap(cfg, {"other"})
+    cfg = {"discovery": {"primary_handle": "primary"}, "execution": {"dry_run": False}}
+    assert health.live_probe(cfg, telegram=True)["ok"] is True
+    assert health.live_probe(cfg, telegram=False)["ok"] is False
+    assert health.live_probe({"execution": cfg["execution"]}, telegram=True)["ok"] is False
+    cfg["execution"]["write_path"] = "unused"
+    assert health.live_probe(cfg, telegram=True)["ok"] is False
     assert editable.clean("candidates.follower_band", [10, 20]) == [10, 20]
 
 

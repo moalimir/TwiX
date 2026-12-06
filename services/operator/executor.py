@@ -1,28 +1,43 @@
-"""Execution backends: dry-run (default) and XActions browser automation.
+"""Execution backends: dry-run (default) and a live write adapter.
 
 Contract: `executor(row, cfg, con) -> dict` returning one of
   {"dry_run": True}             — logged to audit_log, no ledger, no write
   {"tweet_id": "<id>"}          — a content write was confirmed
   {"ok": True}                 — a non-content action was confirmed
-  {"blocked": "<reason>"}      — the launch guard refused to start the adapter
+  {"blocked": "<reason>", "trip": bool} — nothing was sent; the item goes back to the queue
   {"error": "<reason>", "uncertain": bool} — failure or unknown outcome
 
-XActions is invoked as a configured CLI (subprocess); its exact command is
-operator-set because the tool's invocation is environment-specific.
+`execution.write_path` picks the adapter: `browser` (the selected engine driving a dedicated
+profile, scripts/browser_adapter.py), `extension` (the TwiX Chrome extension in the
+operator's own Chrome, scripts/extension_adapter.py). Every adapter is a CLI that prints one JSON confirmation.
+Exit 3 means "not sent, try later"; exit 4 means "not sent, pause" (login, challenge, wrong
+account). Any other failure leaves the outcome uncertain.
 """
 from __future__ import annotations
 
 import json
 import logging
 import subprocess
+import sys
 from datetime import datetime, timezone
 
+from services.common.config import ROOT
 from services.common.db import audit_healthy
 from services.common.transport import failure_reason
 from services.operator.media import post_paths
 
 log = logging.getLogger("twix.operator.executor")
 WRITE_TYPES = ("reply", "quote", "post")
+BUILTIN_PATHS = {  # write_path -> (adapter script, timeout seconds)
+    "browser": ("scripts/browser_adapter.py", 150),
+    "extension": ("scripts/extension_adapter.py", 200),
+}
+NOT_SENT, NOT_SENT_PAUSE = 3, 4
+
+
+def write_path(cfg: dict) -> str:
+    path = cfg["execution"].get("write_path", "browser")
+    return path if isinstance(path, str) else ""
 
 
 def live_enabled(cfg: dict) -> bool:
@@ -30,11 +45,8 @@ def live_enabled(cfg: dict) -> bool:
 
 
 def media_upload_ready(cfg: dict) -> bool:
-    xa = cfg["execution"].get("xactions")
-    if not isinstance(xa, dict) or xa.get("media_upload_verified") is not True:
-        return False
-    command = xa.get("command")
-    return isinstance(command, list) and command.count("{media}") == 1 and command[0] != "{media}"
+    browser = cfg["execution"].get("browser") or {}
+    return write_path(cfg) == "browser" and isinstance(browser, dict) and browser.get("media_upload_verified") is True
 
 
 def claim_can_launch(con, qid: int) -> bool:
@@ -70,37 +82,23 @@ def dry_run_execute(row: dict, cfg: dict, con) -> dict:
     return {"dry_run": True}
 
 
-def xactions_execute(row: dict, cfg: dict, con) -> dict:
-    """Invoke an operator-configured CLI that prints one JSON confirmation object."""
+def live_execute(row: dict, cfg: dict, con) -> dict:
+    """Invoke an selected built-in adapter that prints one JSON confirmation object."""
     try:
         paths = post_paths(row.get("media_paths"), row["action_type"], row.get("content"))
     except ValueError:
         return {"error": "invalid_media_post"}
+    adapter = BUILTIN_PATHS.get(write_path(cfg))
+    if adapter is None:
+        return {"error": "unsupported_write_path"}
     if paths and not media_upload_ready(cfg):
         return {"blocked": "media_upload_unverified"}
-    xa = cfg["execution"]["xactions"]
-    template = xa.get("command")
-    if not template:
-        return {"error": "xactions_not_configured"}
-    if not isinstance(template, list):
-        return {"error": "xactions_invalid_command"}
     user_id, tweet_id = row.get("target_user_id"), row.get("target_tweet_id")
     if row["action_type"] in ("follow", "unfollow") and (not user_id or confirmed_tweet_id(user_id) != user_id):
-        return {"error": "xactions_invalid_target"}
-    if template[0] == "{media}":
-        return {"error": "xactions_invalid_command"}
-    cmd = []
-    try:
-        for arg in template:
-            if arg == "{media}":
-                cmd.extend(paths)
-            else:
-                cmd.append(str(arg).format(action=row["action_type"], content=row.get("content") or "",
-                                           target=(user_id if row["action_type"] in ("follow", "unfollow")
-                                                   else tweet_id) or "",
-                                           target_user_id=user_id or "", target_tweet_id=tweet_id or ""))
-    except (ValueError, KeyError, IndexError, AttributeError):
-        return {"error": "xactions_invalid_command"}
+        return {"error": "invalid_target"}
+    script, timeout = adapter
+    cmd = [sys.executable, str(ROOT / script), row["action_type"], tweet_id or "", user_id or "",
+           row.get("content") or "", *paths]
     try:
         with con:
             # Order process creation against every SQLite pause, even from another service.
@@ -111,31 +109,35 @@ def xactions_execute(row: dict, cfg: dict, con) -> dict:
                 return {"blocked": "audit_stale"}
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except FileNotFoundError:
-        return {"error": "xactions_not_installed"}
+        return {"error": "adapter_not_installed"}
     with process:
         try:
-            stdout, stderr = process.communicate(timeout=xa.get("timeout", 120))
+            stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            return {"error": "xactions_timeout", "uncertain": True}
+            return {"error": "adapter_timeout", "uncertain": True}
+    if process.returncode in (NOT_SENT, NOT_SENT_PAUSE):
+        pause = process.returncode == NOT_SENT_PAUSE
+        return {"blocked": (failure_reason(stderr or stdout) or "write_refused") if pause else "write_path_unavailable",
+                "trip": pause}
     if process.returncode != 0:
-        return {"error": failure_reason(stderr or stdout) or "xactions_error", "uncertain": True}
+        return {"error": failure_reason(stderr or stdout) or "adapter_error", "uncertain": True}
     try:
         confirmation = json.loads(stdout)
     except (TypeError, ValueError):
-        return {"error": "xactions_unconfirmed", "uncertain": True}
+        return {"error": "adapter_unconfirmed", "uncertain": True}
     if not isinstance(confirmation, dict) or confirmation.get("ok") is False or confirmation.get("error"):
-        return {"error": "xactions_unconfirmed", "uncertain": True}
+        return {"error": "adapter_unconfirmed", "uncertain": True}
     if row["action_type"] in WRITE_TYPES:
         tid = confirmed_tweet_id(confirmation.get("tweet_id"), row.get("target_tweet_id"))
         if tid:
             return {"tweet_id": tid}
     elif confirmation.get("ok") is True:
         return {"ok": True}
-    return {"error": "xactions_unconfirmed", "uncertain": True}
+    return {"error": "adapter_unconfirmed", "uncertain": True}
 
 
 def make_executor(cfg: dict):
-    """dry-run by default; live XActions only when execution.dry_run is false."""
-    return xactions_execute if live_enabled(cfg) else dry_run_execute
+    """dry-run by default; the live write adapter only when execution.dry_run is false."""
+    return live_execute if live_enabled(cfg) else dry_run_execute

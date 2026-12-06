@@ -186,7 +186,8 @@ def activity(con) -> dict:
                                   q.content FROM outcomes o
                                   LEFT JOIN action_queue q ON q.executed_tweet_id = o.executed_tweet_id
                                   ORDER BY o.id DESC LIMIT 60"""),
-        "candidates": _rows(con, """SELECT user_id, handle, follower_count, ff_ratio, fit_score, reciprocity_signal,
+        "candidates": _rows(con, """SELECT user_id, handle, follower_count, ff_ratio, interest_score, mutual_ratio,
+                                    found_via, fit_score, reciprocity_signal,
                                     warmup_status, followed_at, followed_back, last_posted_at FROM candidates
                                     ORDER BY fit_score DESC NULLS LAST LIMIT 60"""),
     }

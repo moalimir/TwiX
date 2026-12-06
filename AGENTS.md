@@ -12,8 +12,12 @@ scheduler disposes. One operator, one machine, one SQLite database.
 - `services/worker` — discovery (twscrape, burner accounts) + intelligence
   (score → draft → injection-screen → lint → critic → enqueue). No write privilege.
 - `services/operator` — control bot (Telegram) + scheduler/dispatcher. The ONLY
-  component that executes writes, through the executor (dry-run default; the live XActions adapter is an
-  unverified scaffold).
+  component that executes writes, through the executor (dry-run default). Live write paths
+  (`execution.write_path`): `browser` (default; engine in `execution.browser.engine`:
+  `zendriver` + installed Chrome (default, desktop), `cloakbrowser` (servers, operator's own
+  license key), `patchright` + installed Chrome (fallback)), `extension` (optional on a desktop:
+  the TwiX Chrome extension in the operator's own Chrome via the dashboard relay). One browser (Chrome or CloakBrowser) per profile; optional
+  always-on browser (`scripts/browser_service.py`, loopback CDP). All unverified against live X.
 - `services/auditor` — visibility + reach audits, outcome sampling, breakers, and
   learning (persona refresh, strategy bandit). Read-only.
 - `services/operator/controls.py` — pause, kill switch, resume, mode, reconcile, and
@@ -50,8 +54,9 @@ with `ls tests/test_*.py`. Run the dashboard JavaScript tests with
 
 ## Invariants (non-negotiable)
 
-- Identity isolation: reads via twscrape burners, writes via the primary account's
-  XActions session. Never mix identities.
+- Identity isolation: reads via twscrape burners, writes only as the primary account
+  (its TwiX Chrome profile or its own Chrome via the extension).
+  Never mix identities.
 - Privilege separation: the LLM writes only SQLite rows; only the scheduler invokes
   the executor.
 - Safe by default: live writes OFF (`execution.dry_run`), auto-release OFF
@@ -73,18 +78,26 @@ speculative abstraction; finish every caller and add a focused test for non-triv
 logic. **Superpowers** is opt-in — only when the operator enables it for a broad
 refactor, hard debug, or large design task; keep its implementation scope lean.
 
+Flag better directions. In any phase, when you find a newer or better way to reach the
+objectives (a tool, method, or architecture that is safer, more reliable, cheaper, or
+less detectable as automation), tell the operator before or alongside the current work.
+Say what it is, why it beats the current path, what it costs, and what it would change.
+The operator decides whether to switch; never switch direction silently.
+
 Reusable workflows live in `.agents/skills/`: plan → implement → review → test →
 verify. Use the matching skill when the host supports Agent Skills; otherwise follow
 the same steps directly.
 
 ## Conventions
 
-- Python 3.10+. Standard library first; `twscrape`, `httpx`, and `python-telegram-bot`
-  are the only heavy dependencies. Import heavy or optional deps lazily so pure logic
-  stays testable offline.
+- Python 3.10+. Prefer the standard library. The Python dependencies and their
+  versions are in `requirements.txt`, including Zendriver for the default browser engine.
+  Optional browser engines (CloakBrowser, Patchright) are in `requirements-engines.txt`.
+  Never bundle the CloakBrowser binary or handle its license key.
+  Import heavy or optional dependencies lazily so pure logic stays testable offline.
 - Keep deterministic logic pure and injectable (clock, executor, drafter, critic);
-  tests use temporary databases and fakes and never contact X, Telegram, an LLM
-  provider, or XActions.
+  tests use temporary databases and fakes and never contact X, Telegram, or an LLM
+  provider.
 - Keep SQLite transactions short; never hold one across a network or browser call.
   Parameterized SQL and explicit state transitions only.
 - Comment only the non-obvious "why". Plain English in code, docs, and commits.

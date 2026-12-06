@@ -2,13 +2,11 @@
 functions and never invoke the executor; the scheduler stays the only dispatcher."""
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import hashlib
 import logging
 import os
-import re
 import threading
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -19,11 +17,9 @@ from services.dashboard import editable, jobs
 from services.dashboard.read import ApiError
 from services.intelligence import gate, grounding, llm, response
 from services.operator import assistant, controls, media, queue_ops
-from services.worker import ingest
 
 log = logging.getLogger("twix.dashboard")
 MAX_IMAGE = 5 * 1024 * 1024        # X's still-image upload limit
-COOKIE = re.compile(r"^[A-Za-z0-9%]{16,512}$")
 draft_lock = threading.Lock()
 
 
@@ -229,25 +225,6 @@ def private_reply(cfg: dict, body: dict) -> dict:
         raise ApiError(422, "No valid response. Check the model on the Health page.")
     return {"decision": result.decision, "text": result.text, "rationale": result.rationale,
             "provider": llm.resolve_provider(cfg)}
-
-
-def save_burner(body: dict) -> dict:
-    """Store a discovery (read-only) session, like scripts/add_account.py. Values are never echoed or logged."""
-    try:
-        username = editable.handle(body.get("username"))
-    except ValueError:
-        raise ApiError(400, "Enter the burner's X handle") from None
-    values = [body.get("auth_token"), body.get("ct0")]
-    if not all(isinstance(v, str) and COOKIE.match(v.strip()) for v in values):
-        raise ApiError(400, "Paste the auth_token and ct0 cookie values")
-    from twscrape import API
-
-    cookies = f"auth_token={values[0].strip()}; ct0={values[1].strip()}"
-    ingest.ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
-    asyncio.run(API(str(ingest.ACCOUNTS_DB)).pool.add_account_cookies(username, cookies))
-    os.chmod(ingest.ACCOUNTS_DB, 0o600)
-    log.info("dashboard discovery session updated")
-    return {"message": f"Saved the discovery session for @{username}. Run a discovery cycle to test it."}
 
 
 def ask(con, cfg: dict, body: dict) -> dict:

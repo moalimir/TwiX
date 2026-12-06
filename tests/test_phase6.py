@@ -197,9 +197,7 @@ def test_missing_approved_media_pauses_dry_run(tmp_path):
 def test_verified_media_dispatch_records_one_write(tmp_path):
     cfg = config()
     cfg["mode"]["waking_hours"] = [0, 24]
-    cfg["execution"].update(dry_run=False, xactions={
-        "media_upload_verified": True, "command": ["fake-adapter", "{action}", "{content}", "{media}"],
-    })
+    cfg["execution"].update(dry_run=False, browser={"media_upload_verified": True})
     now = datetime.now(timezone.utc)
     path = tmp_path / "attachment.jpg"
     path.write_bytes(b"attachment")

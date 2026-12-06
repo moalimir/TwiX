@@ -349,7 +349,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
             if blocked := result.get("blocked"):
                 con.execute("UPDATE action_queue SET status=? WHERE id=? AND status='EXECUTING'",
                             (restore_status, qid))
-                if blocked == "audit_stale":
+                if blocked == "audit_stale" or result.get("trip"):
                     trip(con, blocked, only_if_running=True)
                 return {"status": blocked}
             if result.get("dry_run"):

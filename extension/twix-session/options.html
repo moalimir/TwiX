@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>TwiX action relay</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; max-width: 520px; margin: 40px auto; padding: 0 16px; color: #1c1c1e; }
+    label { display: block; font-weight: 600; margin-top: 16px; }
+    input { width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; font: inherit; }
+    button { margin-top: 16px; margin-right: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+    #status { margin-top: 20px; padding: 10px; border-radius: 6px; background: #f2f2f7; }
+    #status.ok { background: #e3f6e8; } #status.bad { background: #fde8e8; }
+    .hint { color: #636366; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>TwiX action relay</h1>
+  <p class="hint">Connect the primary Chrome profile to the local dashboard. Set the numeric primary account ID in Settings → Write path.</p>
+  <label for="token">Dashboard token</label>
+  <input id="token" type="password" autocomplete="off" placeholder="Dashboard → Health → Copy dashboard token for extension">
+  <label for="port">Dashboard port</label>
+  <input id="port" type="number" min="1024" max="65535" placeholder="8787">
+  <label><input id="execute" type="checkbox" style="width:auto"> Run approved TwiX actions in this profile</label>
+  <p class="hint">Turn on only in the primary account's profile, when the dashboard's write path is
+    "extension". The dashboard hands actions only to the profile signed in to the primary account.
+    Each one runs in a minimized window that closes afterwards.</p>
+  <button id="save">Save</button>
+  <div id="status" role="status"></div>
+  <div id="job" class="hint" role="status"></div>
+  <script src="options.js" type="module"></script>
+</body>
+</html>

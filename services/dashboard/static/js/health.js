@@ -36,27 +36,6 @@ async function pollJobs() {
   }
 }
 
-function burnerForm() {
-  const user = h("input", { class: "input", id: "burner-user", autocomplete: "off", placeholder: "handle without @" });
-  const auth = h("input", { class: "input", id: "burner-auth", type: "password", autocomplete: "off" });
-  const ct0 = h("input", { class: "input", id: "burner-ct0", type: "password", autocomplete: "off" });
-  const button = h("button", { class: "btn btn-primary" }, "Save session");
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    const res = await act("/api/burner", { username: user.value.trim(), auth_token: auth.value, ct0: ct0.value });
-    button.disabled = false;
-    auth.value = ""; ct0.value = "";  // never keep cookie values on screen
-    if (res) user.value = "";
-  });
-  return h("div", { class: "card" }, h("div", { class: "card-title" }, "Discovery session"),
-    h("div", { class: "hint" }, "Burner (read-only) account. In its browser profile open x.com, then DevTools → Application → Cookies → https://x.com. Saving the same handle replaces its session. Values are stored in data/accounts.db and never shown again."),
-    h("div", { class: "field" }, h("label", { for: "burner-user" }, "Burner handle"), user),
-    h("div", { class: "grid grid-2 tight" },
-      h("div", { class: "field" }, h("label", { for: "burner-auth" }, "auth_token"), auth),
-      h("div", { class: "field" }, h("label", { for: "burner-ct0" }, "ct0"), ct0)),
-    button);
-}
-
 async function renderHealth(el) {
   const run = h("button", { class: "btn btn-small btn-primary" }, "Run checks");
   const box = h("div", {}, h("div", { class: "empty" }, "Probes contact 9Router, Ollama and the burner pool. Run them on demand."));
@@ -76,13 +55,17 @@ async function renderHealth(el) {
     }
     run.disabled = false;
   });
+  const copy = h("button", { class: "btn btn-small" }, "Copy dashboard token for extension");
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(token); toast("Token copied."); }
+    catch { toast("Clipboard unavailable.", "bad"); }
+  });
   el.classList.add("stack");
   el.append(
     h("div", { class: "card" }, h("div", { class: "card-title" }, h("span", {}, "Health probes"), h("span", { class: "row-end" }, title, run)), box),
-    h("div", { class: "grid grid-2" },
-      h("div", { class: "card" }, h("div", { class: "card-title" }, "Run now"),
-        h("div", { class: "hint" }, "One-shot worker and auditor runs with the saved settings. Neither posts to X; approved items still wait for the scheduler."),
-        h("div", { id: "jobs", class: "jobs" }, h("div", { class: "empty" }, "Loading…"))),
-      burnerForm()));
+    copy,
+    h("div", { class: "card" }, h("div", { class: "card-title" }, "Run now"),
+      h("div", { class: "hint" }, "Run discovery, audit, or sign in and check the dedicated TwiX Chrome profile."),
+      h("div", { id: "jobs", class: "jobs" }, h("div", { class: "empty" }, "Loading…"))));
   pollJobs();
 }

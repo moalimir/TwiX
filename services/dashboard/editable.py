@@ -1,8 +1,7 @@
 """Operator-editable settings: a fixed allow-list with validation.
 
 The dashboard writes only these keys, into config/settings.local.yaml. Live
-dispatch, auto-release, and adapter commands are deliberately absent: they change
-only by editing config/settings.yaml (or system_state) on explicit operator intent.
+dispatch and timed auto-release require separate operator controls.
 """
 from __future__ import annotations
 
@@ -10,6 +9,7 @@ import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from services.common.config import BROWSER_ENGINES, browser_cdp_url
 from services.operator.timing import validate_waking_hours
 
 HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
@@ -33,7 +33,36 @@ FIELDS = [
     ("Targets", [
         ("candidates.follower_band", "int_pair", "Follower band", "Absolute floor and ceiling.", (0, 10_000_000)),
         ("candidates.target_follower_multiplier", "float_pair", "Target multiplier", "Relative to your follower count.", (0.1, 1000)),
-        ("candidates.ff_ratio_range", "float_pair", "Following/follower ratio", None, (0, 100)),
+        ("candidates.ff_ratio_range", "float_pair", "Following/follower ratio", "Near 1:1 (0.8–1.25) scores highest inside this range.", (0, 100)),
+        ("candidates.follow_band", "int_pair", "Follow-back band", "Follower range for follow-back prospects, separate from the reply-target band.", (0, 10_000_000)),
+        ("candidates.interest_terms", "terms", "Interest terms", "Words in a bio or reply that show interest in your topics. A candidate needs at least one.", (1, 60)),
+        ("candidates.min_fit_score", "float", "Min fit for warm-ups", "Auto warm-up likes start at this fit score (0–1).", (0, 1)),
+        ("candidates.mutual_checks_per_cycle", "int", "Mutual checks per cycle", "Each reads two lists through a burner. 0 turns checks off.", (0, 20)),
+        ("candidates.mutual_sample", "int", "Mutual sample size", "Recent followings and followers read per check.", (20, 1000)),
+        ("candidates.hub_min_mutual", "float", "Hub follow-back share", "An account that follows back this share of its followers becomes a hub; its interested followers become candidates.", (0, 1)),
+        ("candidates.hub_expand_limit", "int", "Candidates per hub", "Taken from the follower sample already read. 0 turns hub expansion off.", (0, 200)),
+        ("candidates.warmup_lookups_per_cycle", "int", "Post lookups per cycle", "Finds a recent post to warm up candidates found through hubs. One read each.", (0, 20)),
+        ("candidates.active_days", "int", "Active within (days)", "No warm-up for accounts silent longer than this.", (1, 365)),
+    ]),
+    ("Follow-back", [
+        ("followback.enabled", "bool", "Follow back new followers", "Reads your newest followers through a burner and queues a follow for real, interested ones.", None),
+        ("followback.auto_approve", "bool", "Auto-approve follow-backs", "Skip review for follow-backs that pass the checks. Daily follow caps and dry run still apply.", None),
+        ("followback.include_existing", "bool", "Include current followers", "Off: the first scan only records who already follows you.", None),
+        ("followback.poll_minutes", "int", "Scan every (min)", None, (15, 1440)),
+        ("followback.scan_limit", "int", "Followers read per scan", None, (10, 1000)),
+        ("followback.min_fit_score", "float", "Min fit to follow back", "Candidate fit (0–1). A bio needs at least one interest term.", (0, 1)),
+        ("followback.min_account_days", "int", "Min account age (days)", "Spam check: younger accounts are skipped.", (0, 3650)),
+        ("followback.min_posts", "int", "Min posts", "Spam check.", (0, 10_000)),
+        ("followback.min_followers", "int", "Min followers", "Spam check.", (0, 10_000)),
+        ("followback.max_ff_ratio", "float", "Max following/follower", "Spam check: mass-following accounts are skipped.", (1, 1000)),
+        ("followback.spam_terms", "terms", "Spam bio terms", "Any of these in a bio skips the follower.", (1, 60)),
+    ]),
+    ("Write path", [
+        ("execution.write_path", "choice", "Live writes go through", "browser: drives the TwiX profile with the engine below (default). extension: the TwiX extension acts in your own open Chrome; no media. Dry run still decides whether anything is sent.", ("browser", "extension")),
+        ("execution.browser.engine", "choice", "Browser engine", "zendriver (default) or patchright drive your installed Chrome. cloakbrowser is for servers and needs your own CloakHQ license key (the free key allows one session). A profile keeps its browser: Chrome to CloakBrowser needs a new profile.", BROWSER_ENGINES),
+        ("execution.browser.cdp_url", "cdp?", "Always-on browser address", "Loopback only, e.g. http://127.0.0.1:9222, served by scripts/browser_service.py. Empty opens the browser per action.", None),
+        ("execution.extension_primary_id", "xid?", "Extension primary account ID", "Numeric X account ID allowed to claim extension jobs.", None),
+        ("execution.browser.offscreen", "bool", "Keep the browser window off screen", "Browser path only. The window still opens; it is placed outside the visible screen.", None),
     ]),
     ("Schedule", [
         ("mode.waking_hours", "int_pair", "Waking hours", "Local start (0–23) and end (0–24). Overnight windows wrap past midnight. Equal hours allow all day.", (0, 24)),
@@ -123,6 +152,8 @@ FIELDS = [
 DESCRIPTIONS = {
     "Discovery": "What the burner reads: your List, search terms, and watched accounts.",
     "Targets": "Which authors are worth replying to or following.",
+    "Write path": "How approved actions reach X once dry run is off.",
+    "Follow-back": "Follow back new followers that look real and share your topics; spam signs skip them.",
     "Schedule": "When the scheduler may act, and how long drafts stay valid.",
     "Budgets": "Rolling 24-hour hard ceilings from the ledger, per mode.",
     "Quality gate": "Checks every draft passes before it reaches review.",
@@ -136,9 +167,9 @@ SPEC = {path: (kind, bounds) for _, fields in FIELDS for path, kind, _, _, bound
 LABELS = {path: label for _, fields in FIELDS for path, _, label, _, _ in fields}
 LOCKED = [
     ("execution.dry_run", "Live dispatch stays off until a verified adapter and an explicit operator decision."),
+    ("execution.live_without_telegram", "Live dispatch with the dashboard as the only control surface."),
     ("mode.auto_release_enabled", "Runtime switch is system_state.auto_release_enabled; seeded OFF."),
     ("content.tier1_live_enabled", "Separate live opt-in for Tier 1 reactions."),
-    ("execution.xactions.command", "Adapter command line. Never editable from a web form."),
 ]
 
 
@@ -248,6 +279,8 @@ def clean(path: str, value):
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("must be an IANA time zone such as Europe/Berlin") from None
         return value
+    if kind == "cdp?":
+        return browser_cdp_url({"execution": {"browser": {"cdp_url": _text(value, 100)}}})
     if kind == "url?":
         value = _text(value, 300)
         parts = urlsplit(value)

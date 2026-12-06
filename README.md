@@ -139,15 +139,15 @@ lands in a log; open it from the checkout with
 - **Compose:** originals (scheduled or evergreen), media posts (JPEG/PNG/GIF/WebP up
   to 5 MB), sourced originals, topic drafts, reply help, engage actions, warm-up
   responses, private reply previews, and reconciliation.
-- **Health & runs:** health probes, one-shot discovery and audit runs with live
-  output, and the discovery (burner) session form that replaces
-  `scripts/add_account.py`.
+- **Health & runs** shows discovery and audit results. Under **Run now**, the
+  sign-in and check jobs use the dedicated TwiX Chrome profile. The extension token can be copied from Health.
 - **Settings:** about 80 validated settings (discovery, schedule, budgets, gate,
   models, assistant, content, learning, audits). Saves go to
   `config/settings.local.yaml` (gitignored, mode 0600), which overrides
   `config/settings.yaml`. Dashboard runs use them at once; restart the worker,
-  operator, and auditor to apply them there. Live dispatch, auto-release, Tier 1
-  live, and the adapter command stay locked to `settings.yaml`.
+  operator, and auditor to apply them there. The dashboard can select a write
+  path. Live dispatch and live Tier 1 actions are locked
+  in Settings. Timed auto-release is a separate database switch.
 - Opt-in desktop alerts. Narrow windows get a scrolling section strip.
 
 It runs beside the operator and never dispatches. Run
@@ -189,17 +189,35 @@ after changing it.
 
 ### Phase 1 discovery setup
 
+**Account risk.** TwiX uses twscrape for read-only discovery. It runs locally
+without a paid X API subscription, but each lookup still reaches X through a
+signed-in discovery account. Dry-run applies to writes. It does not turn off
+discovery or auditor reads. TwiX has no measured suspension rate, and the
+72-hour soak below tests availability only.
+
+X generally requires express written permission for scraping, subject to
+applicable law. Its automation rules also warn that scripting the website can
+lead to permanent suspension. Switching discovery to Patchright would still
+send automated requests to X. [X Terms of Service](https://x.com/en/tos) ·
+[X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+
+For drafting without automated X access, leave the worker and auditor stopped,
+keep execution in dry-run, and supply a public source URL and excerpt through
+Compose or `/draft_public`. Review the draft and publish manually.
+
 Run `add_account.py --prompt` in Terminal and enter the discovery account
 username, then the `auth_token` and `ct0` values at separate hidden prompts. The helper stores the
-discovery session in the gitignored `data/accounts.db`. Keep the primary
-account's session in a separate browser profile outside the repository. Configure your private List ID, narrow search terms,
+discovery session in the gitignored `data/accounts.db`. The browser adapter
+uses a separate primary profile, by default in the gitignored `data/browser-profile/`.
+Configure your private List ID, narrow search terms,
 the primary account's public handle, and the early-traction threshold in
 `config/settings.yaml`. `discovery.min_velocity` defaults to 0.1 weighted
-engagements per minute. The optional `discovery.primary_handle` accepts a handle
-with or without `@`. The worker looks up its public follower count through the
-burner each cycle and uses it to size reply and follow targets. If the count is
-unavailable or that lookup times out, the worker still records fresh originals
-and skips enrichment and drafting for the cycle. `init_db.py` self-checks the
+engagements per minute. Discovery can run without `discovery.primary_handle`.
+The browser write path requires it. With a handle set, the worker looks up its
+public follower count through the burner to size reply targets. Follow prospects
+use `candidates.follow_band`. If the primary follower count is unavailable,
+the worker can still record fresh originals and process watched-account quotes.
+Reply targeting waits for a successful lookup. `init_db.py` self-checks the
 schema, upgrades older databases, and is safe to re-run.
 
 ```bash
@@ -415,6 +433,54 @@ ledger evidence, active plans and the highest plan ID are retained. Run
 
 - Auto-release is OFF by default (`system_state.auto_release_enabled = 0`). Keep it
   off until draft quality and reply visibility are validated.
-- The XActions adapter setting is an unverified scaffold. The live rollout
-  requires a supported X API path. Manual sending remains available in X.
-  [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+- Live writes have two paths (`execution.write_path`, Settings → Write path). Dry run
+  still decides whether anything is sent.
+  - `browser` is the default. `execution.browser.engine` picks how it drives the
+    dedicated profile:
+    - `zendriver` (default, desktop): `zendriver==0.18.1` from `requirements.txt`
+      and an installed Google Chrome. Zendriver is AGPL-3.0.
+    - `cloakbrowser`: CloakBrowser's patched Chromium, for servers without real
+      desktop hardware. Install it from `requirements-engines.txt` and set up your
+      own CloakHQ license key (`python -m cloakbrowser login`). TwiX never reads
+      the key or bundles the binary. The binary checks the key online at every
+      launch; a failure pauses TwiX with nothing sent. The free key allows one
+      concurrent session, which is enough: TwiX runs one browser for one account,
+      and the profile lock keeps sign-in, checks and writes from overlapping.
+      CloakHQ's license (v1.3) reserves the latest major browser version for paid
+      subscriptions.
+    - `patchright` (fallback): `patchright==1.64.4` from `requirements-engines.txt`
+      and an installed Google Chrome.
+
+    Patchright and Zendriver share installed Chrome and can swap on one profile.
+    A profile built by Chrome cannot switch to CloakBrowser, or back: set a new
+    `execution.browser.profile_dir` and sign in again.
+    Under **Health → Run now**, **Sign in the primary (TwiX Chrome)** opens the
+    dedicated profile. **Check the primary (TwiX Chrome)** checks its signed-in
+    handle against `discovery.primary_handle`. Both jobs can run in dry-run mode.
+
+    **Always-on browser (optional).** By default the browser opens for each action.
+    To keep one session running and refreshed, run
+    `python scripts/browser_service.py` as a service (`twix-browser` in
+    `deploy/`), then set `execution.browser.cdp_url: http://127.0.0.1:9222`.
+    The service refreshes `x.com/home` every `keepalive_minutes` through the
+    read-only identity check. To sign in on the always-on browser, set
+    `execution.browser.offscreen: false` so its window is visible. On a Linux
+    server it needs a display: the systemd unit runs it under `xvfb-run`.
+    The debugging port controls the signed-in account. It binds to `127.0.0.1`
+    only; never expose it, and use an SSH tunnel for remote access. On a server,
+    use a static residential or ISP IP with matching time zone and locale.
+  - `extension` (optional, desktop) runs actions in the primary account's own Chrome profile. Load
+    `extension/twix-session` as an unpacked extension, or reload it after upgrading.
+    Set the primary handle in **Settings → Discovery** and its numeric account ID
+    in **Settings → Write path**. Existing verified primary bindings still work.
+    Copy the dashboard token from **Health** into the extension options, enable
+    **Run approved TwiX actions in this profile**, and save. Keep Chrome open.
+    The relay uses the account ID for claims. Login credentials stay in Chrome.
+
+  Select the path explicitly and restart the operator to apply changes. There is
+  no automatic failover. An old `write_path: xactions` setting blocks live writes
+  until you select a supported path. Only the browser path accepts media,
+  with a separate `execution.browser.media_upload_verified` setting, off by default.
+
+  Both paths depend on X's web interface and await live verification. Read-only
+  discovery uses the separate twscrape account pool. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)

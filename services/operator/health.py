@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
 
-from services.common.config import ROOT
+from services.common.config import ROOT, browser_cdp_url, browser_engine, extension_primary_id
 from services.common.db import audit_healthy
 from services.intelligence import llm, response
+from services.operator.executor import BUILTIN_PATHS, write_path
 
 PROBE_TIMEOUT = 5
 ACCOUNTS_DB = ROOT / "data" / "accounts.db"
@@ -96,6 +98,42 @@ def identity_overlap(cfg: dict, handles: set[str] | None = None) -> str | None:
     return None
 
 
+def live_probe(cfg: dict, telegram: bool) -> dict:
+    """Say what still blocks live writes: the adapter command and a control surface."""
+    execution = cfg.get("execution", {})
+    path = write_path({"execution": execution})
+    adapter = None
+    if path not in BUILTIN_PATHS:
+        adapter = "unsupported write path"
+    elif not (cfg.get("discovery", {}).get("primary_handle") or "").strip("@ "):
+        adapter = "set discovery.primary_handle"
+    elif path == "browser" and browser_engine(cfg) is None:
+        adapter = "unsupported execution.browser.engine"
+    elif path == "browser" and importlib.util.find_spec(browser_engine(cfg)) is None:
+        engine = browser_engine(cfg)
+        adapter = f"{engine} is missing: pip install -r requirements{'' if engine == 'zendriver' else '-engines'}.txt"
+    elif path == "browser" and not _loopback_ok(cfg):
+        adapter = "execution.browser.cdp_url must be a loopback address"
+    elif path == "extension" and not extension_primary_id(cfg):
+        adapter = "set execution.extension_primary_id"
+    surface = None if telegram or execution.get("live_without_telegram") is True else \
+        "needs Telegram or execution.live_without_telegram: true"
+    problems = [p for p in (adapter, surface) if p]
+    via = f" via {write_path({'execution': execution})}" if execution else ""
+    if execution.get("dry_run") is not False:
+        return {"name": "Live writes", "ok": None,
+                "detail": f"Off (dry run){via}" + (" · blocked: " + "; ".join(problems) if problems else " · configured")}
+    return {"name": "Live writes", "ok": not problems, "detail": "; ".join(problems) or f"On{via}"}
+
+
+def _loopback_ok(cfg: dict) -> bool:
+    try:
+        browser_cdp_url(cfg)
+        return True
+    except ValueError:
+        return False
+
+
 def _burner_probe() -> dict:
     try:
         from twscrape import API
@@ -142,7 +180,8 @@ def check(con, cfg: dict, now: datetime | None = None, *, probes: bool = True) -
     now = now or datetime.now(timezone.utc)
     telegram = bool(os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"))
     results = [{"name": "Telegram bot", "ok": telegram,
-                "detail": "Token and chat configured" if telegram else "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing"}]
+                "detail": "Token and chat configured" if telegram else "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing"},
+               live_probe(cfg, telegram)]
     if probes:
         options = cfg.get("llm", {})
         results += [_chat_probe(cfg),

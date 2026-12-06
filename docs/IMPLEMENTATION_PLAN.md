@@ -1,6 +1,6 @@
 # TwiX implementation plan
 
-Updated 2026-12-01. Implementation and acceptance status are listed per phase.
+Adapter status updated 2026-12-05. Implementation and acceptance status are listed per phase.
 
 [Product requirements](PRD.md) · [Architecture](ARCHITECTURE.md) · [Ideas](Idea.md)
 
@@ -51,9 +51,12 @@ Grounded in the current code:
 - Phase 6 supports Telegram photos and image documents through the `post` queue,
   review, and dry-run path. Live media posting requires a verified adapter
   that supports X API media upload.
-- XActions is an operator-configured subprocess CLI returning one JSON
-  confirmation; its command is currently unset, so the live write path is
-  unverified. This is a known gap, not new code.
+- The default live adapter drives a dedicated profile through a selectable
+  engine: Zendriver with installed Chrome (default, desktop), CloakBrowser
+  (servers), or Patchright with installed Chrome (fallback). An optional
+  always-on browser service keeps the session alive.
+  The Chrome extension is the optional desktop alternative. Both use the scheduler's confirmation contract. Each
+  has offline coverage and awaits live verification.
 
 ### Media reality
 
@@ -202,8 +205,9 @@ reviews, and dry-runs it as a `post` with media, using the existing post caps an
   and enqueues a `post` row referencing the path.
 - **Schema:** one nullable `media_paths` column on `action_queue` (a JSON list of
   local file paths, not blobs); idempotent add in `init_db.py`.
-- **Executor:** a `{media}` placeholder in the XActions command template so the
-  CLI receives the paths; the confirmation path is unchanged (still a `tweet_id`).
+- **Executor.** The built-in browser command accepts attachment paths.
+  The extension supports text-only posts. A published post requires a new
+  `tweet_id` for confirmation.
 - **Gate:** media posts require at least one attachment and a caption of 1–280
   characters with no links.
 
@@ -261,23 +265,13 @@ confirms the individually approved post.
   matured outcomes to move, which take time at low volume. Keep them running per
   the objectives, but read their output as provisional until enough data exists.
 
-## Behavioral humanization
+## Scheduling and browser execution
 
-The scheduler owns pacing. The browser behavior described below belongs to the
-historical XActions scaffold and is outside the supported live release.
-
-- **Timing — TwiX, already present.** The scheduler executes only within
-  `waking_hours`, jitters its tick (`scheduler_tick_minutes`), randomizes the
-  cooldown between actions (`cooldown_minutes`), jitters discovery polling
-  (`list_poll_minutes`), and caps per-type daily volume from the durable ledger.
-  Extend only if a gap shows: optional jitter on the daily caps and occasional
-  skipped slots so volume is not suspiciously flat.
-- **In-session browser behavior — XActions adapter, not TwiX.** Mouse paths,
-  typing cadence, scroll, dwell, and non-deterministic element interaction happen
-  inside the browser session, which TwiX does not drive — it shells out to the
-  adapter CLI and reads one JSON confirmation. The supported pilot uses the X
-  API for the approved action and its confirmation.
-
-This is pacing to stay within human norms for one human-approved account, not a
-way to bypass X rules. Automated posting that X requires approval for still needs
-it; humanization does not grant that permission.
+The scheduler enforces waking hours, cooldowns and ledger caps across adapters.
+The browser adapter runs the selected engine (Zendriver, CloakBrowser, or
+Patchright) on the dedicated profile, per action or attached to the
+always-on browser service. The extension runs in its assigned Chrome profile.
+Live verification order: Zendriver on macOS (per action, then always-on), the
+extension on macOS, then CloakBrowser on a Linux server under Xvfb. Keep dry
+run on until each passes.
+The supported public pilot still requires a verified X API adapter under FR-E3.

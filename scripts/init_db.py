@@ -144,6 +144,30 @@ CREATE TABLE IF NOT EXISTS breaker_alerts (
     PRIMARY KEY (event_id, chat_id)
 );
 
+-- Accounts seen following the primary, and what follow-back decided for each.
+CREATE TABLE IF NOT EXISTS followers_seen (
+    user_id  TEXT PRIMARY KEY,
+    handle   TEXT,
+    seen_at  TEXT NOT NULL,                -- UTC ISO
+    decision TEXT NOT NULL                 -- baseline|queued|known|off_topic|spam:<reasons>
+);
+
+-- Actions the scheduler hands to the TwiX Chrome extension (execution.write_path: extension).
+-- The extension may run only a WAITING job it claims in time; the adapter withdraws late ones.
+CREATE TABLE IF NOT EXISTS browser_jobs (
+    id              INTEGER PRIMARY KEY,
+    action          TEXT NOT NULL,
+    target_tweet_id TEXT,
+    target_user_id  TEXT,
+    content         TEXT,
+    status          TEXT NOT NULL DEFAULT 'WAITING'
+                    CHECK (status IN ('WAITING','CLAIMED','DONE','FAILED','WITHDRAWN')),
+    created_at      TEXT NOT NULL,          -- UTC ISO
+    claimed_at      TEXT,
+    finished_at     TEXT,
+    result          TEXT                    -- JSON confirmation or short error
+);
+
 -- Plain-words operator commands: the model's proposal, the confirmation, and each step's outcome.
 CREATE TABLE IF NOT EXISTS command_plans (
     id          INTEGER PRIMARY KEY,
@@ -187,7 +211,9 @@ PRAGMAS = (
 ADDITIONAL_COLUMNS = {
     "action_queue": {"source_url": "TEXT", "source_excerpt": "TEXT", "media_paths": "TEXT"},
     "discovered_posts": {"author_follower_count": "INTEGER"},
-    "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT"},
+    "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT", "interest_score": "REAL",
+                   "mutual_ratio": "REAL", "mutual_checked_at": "TEXT", "found_via": "TEXT",
+                   "posts_checked_at": "TEXT", "follows_us_at": "TEXT"},
     "execution_ledger": {"target_user_id": "TEXT"},
     "system_state": {
         "primary_follower_count": "INTEGER", "primary_follower_sampled_at": "TEXT",
@@ -232,7 +258,7 @@ def self_check(db_path: Path = DB_PATH) -> list[str]:
         expected = {
             "discovered_posts", "candidates", "action_queue",
             "execution_ledger", "system_state", "audit_log", "outcomes", "review_cards", "warmup_responses",
-            "follower_snapshots", "breaker_alerts", "command_plans",
+            "follower_snapshots", "breaker_alerts", "command_plans", "followers_seen", "browser_jobs",
         }
         missing = expected - tables
         assert not missing, f"missing tables: {missing}"

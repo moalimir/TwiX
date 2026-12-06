@@ -292,6 +292,12 @@ def test_relationships_need_confirmed_warmup_and_review(tmp_path):
         assert tuple(unfollow)[1:] == ("PENDING_REVIEW", 3)
         assert queue_ops.approve(con, unfollow["id"])
         assert scheduler.dispatch_one(con, cfg, fake_confirmed, now)["id"] == unfollow["id"]
+        # a follower who already follows us needs no warm-up before a follow-back
+        with con:
+            con.execute("INSERT INTO candidates (user_id,fit_score,follows_us_at) VALUES ('8',0.5,?)", (now.isoformat(),))
+        back = queue_ops.enqueue_relationship(con, "follow", "8", source="followback", status="APPROVED")
+        assert con.execute("SELECT strategy FROM action_queue WHERE id=?", (back,)).fetchone()[0] is None
+        assert scheduler.dispatch_one(con, cfg, fake_confirmed, now)["id"] == back
 
 
 if __name__ == "__main__":

@@ -2,8 +2,8 @@
 
 Same powers as the bot: review, controls, content and media submission, warm-up
 responses, reconciliation, health. It also covers the routine CLI steps: settings
-(written to config/settings.local.yaml), private reply previews, the discovery
-session, and one-shot discovery or audit runs. It writes queue and state rows
+(written to config/settings.local.yaml), private reply previews, browser profile checks, and
+one-shot discovery or audit runs. It writes queue and state rows
 through the operator's own functions and never invokes the executor; the
 scheduler stays the only dispatcher. This module is the HTTP layer; read models
 live in read.py and mutations in actions.py.
@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from services.common.config import ROOT, settings
 from services.common.db import DB_PATH, connect
-from services.dashboard import actions, jobs, read
+from services.dashboard import actions, jobs, read, relay
 from services.dashboard.read import ApiError, Raw
 from services.operator import assistant, health
 
@@ -93,8 +93,10 @@ def route(con, server, method: str, url: str, body: dict):
             return result
         if path == "/api/private_reply":
             return actions.private_reply(cfg, body)
-        if path == "/api/burner":
-            return actions.save_burner(body)
+        if path == "/api/browser/claim":  # the extension asks for a scheduler-created job
+            return relay.claim(con, cfg, body)
+        if path == "/api/browser/result":
+            return relay.result(con, body)
         if m := JOB.match(path):
             return actions.job(m[1], bool(m[2]))
         if path == "/api/assistant":

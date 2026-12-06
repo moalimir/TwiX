@@ -38,6 +38,25 @@ def test_live_requires_complete_telegram_configuration():
         scheduler.assert_not_awaited()
 
 
+def test_dashboard_only_live_needs_explicit_opt_in():
+    with (patch.object(bot, "build_app") as build,
+          patch.object(main, "scheduler_loop", new_callable=AsyncMock) as scheduler):
+        for env, flag, allowed in ((("", ""), True, True), (("", "7"), True, True), (("", ""), "true", False),
+                                   (("", ""), False, False), ((TOKEN, ""), True, False)):
+            cfg = {"execution": {"dry_run": False, "live_without_telegram": flag}}
+            with (patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": env[0], "TELEGRAM_CHAT_ID": env[1]}),
+                  patch.object(main, "settings", return_value=cfg)):
+                try:
+                    asyncio.run(main.run())
+                except SystemExit:
+                    assert not allowed, (env, flag)
+                else:
+                    assert allowed, (env, flag)
+                    scheduler.assert_awaited_once_with(cfg)
+            scheduler.reset_mock()
+        build.assert_not_called()
+
+
 def test_headless_scheduler_needs_explicit_false_for_live():
     with (patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}),
           patch.object(bot, "build_app") as build,
@@ -250,6 +269,7 @@ def test_operator_logs_hide_transport_urls_and_exception_tokens():
 
 if __name__ == "__main__":
     test_live_requires_complete_telegram_configuration()
+    test_dashboard_only_live_needs_explicit_opt_in()
     test_headless_scheduler_needs_explicit_false_for_live()
     test_live_scheduler_waits_for_private_chat_and_polling()
     test_operator_commands_require_the_private_chat_and_its_sender()
