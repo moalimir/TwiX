@@ -5,7 +5,10 @@ export async function runJob(job, spec) {
   const S = spec.selectors;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const jitter = (low, high) => sleep(low + Math.random() * (high - low));
-  const fill = (sel) => sel.replaceAll('{tweet_id}', job.target_tweet_id || '').replaceAll('{user_id}', job.target_user_id || '');
+  // /i/user/{id} redirects to the handle; the new app labels its follow control with it
+  const shownHandle = (location.pathname.match(/^\/(\w{1,15})$/) || [])[1] || '';
+  const fill = (sel) => sel.replaceAll('{tweet_id}', job.target_tweet_id || '').replaceAll('{user_id}', job.target_user_id || '').replaceAll('{handle}', shownHandle);
+  const text = (el) => (el.value ?? el.innerText).trim(); // the new app's composer is a textarea
   const find = async (sel, root = document, ms = 15000) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(300)) {
       const el = root.querySelector(sel);
@@ -27,13 +30,12 @@ export async function runJob(job, spec) {
   const link = document.querySelector(S.profile_link)?.getAttribute('href') || '';
   const handle = (account.innerText.match(/@(\w{1,15})/) || link.match(/^\/(\w{1,15})$/) || [])[1] || '';
   if (!job.handle || handle.toLowerCase() !== job.handle.toLowerCase()) return stop(`wrong account: signed in as @${handle}`, true);
-  if (!document.querySelector(S.classic_layout)) return stop('X served its newer page layout to this account; TwiX writes only on the classic layout so far', true);
   await jitter(1200, 3000);
 
   const send = async () => {
     const button = await find(S.send);
     if (!button) return { error: 'send button not found' };
-    for (let i = 0; i < 60 && button.getAttribute('aria-disabled') === 'true'; i++) await sleep(1000);
+    for (let i = 0; i < 60 && (button.disabled || button.getAttribute('aria-disabled') === 'true'); i++) await sleep(1000);
     await click(button);
     const link = await find(S.sent_link, document, 15000);
     const id = statusId(link && link.getAttribute('href'));
@@ -59,7 +61,7 @@ export async function runJob(job, spec) {
   }
   if (action === 'post' || action === 'reply') {
     const composer = await find(S.composer);
-    if (!composer || !composer.innerText.trim()) return stop('composer did not open with the text (page changed)', true);
+    if (!composer || !text(composer)) return stop('composer did not open with the text (page changed)', true);
     return send();
   }
   const tweet = await find(fill(S.tweet));
@@ -76,7 +78,7 @@ export async function runJob(job, spec) {
     composer.focus();
     document.execCommand('insertText', false, job.content);
     await jitter(600, 1400);
-    if (!composer.innerText.trim()) return { error: 'quote text did not enter the composer' };
+    if (!text(composer)) return { error: 'quote text did not enter the composer' };
     return send();
   }
   const [on, done] = action === 'like' ? [S.like, S.liked] : [S.bookmark, S.bookmarked];

@@ -1,5 +1,5 @@
 {
-  "_note": "X web page hooks shared by scripts/browser_adapter.py (every engine) and the extension. Unverified against live X: update here when X changes its page. The write hooks match X's classic layout only; on its newer layout (no data-testid) writes stop with a pause before any click.",
+  "_note": "X web page hooks shared by scripts/browser_adapter.py (every engine) and the extension. Each hook lists X's classic layout first, then its new web app (from November 2026), language-neutral where X offers it. New-app hooks were mapped read-only; no write has been clicked on the new app yet. Update here when X changes its page.",
   "urls": {
     "home": "https://x.com/home",
     "status": "https://x.com/i/status/{tweet_id}",
@@ -11,18 +11,18 @@
     "account": "[data-testid='SideNav_AccountSwitcher_Button'], a:has([data-icon='icon-person'])",
     "profile_link": "[data-testid='AppTabBar_Profile_Link'], a:has([data-icon='icon-person'])",
     "classic_layout": "[data-testid='SideNav_AccountSwitcher_Button'], [data-testid='AppTabBar_Profile_Link']",
-    "tweet": "article:has(a[href$='/status/{tweet_id}'] time)",
-    "composer": "[data-testid='tweetTextarea_0']",
-    "send": "[data-testid='tweetButton'], [data-testid='tweetButtonInline']",
-    "file_input": "input[data-testid='fileInput']",
-    "like": "[data-testid='like']",
-    "liked": "[data-testid='unlike']",
-    "bookmark": "[data-testid='bookmark']",
-    "bookmarked": "[data-testid='removeBookmark']",
-    "retweet": "[data-testid='retweet']",
-    "quote": "[role='menu'] a[href='/compose/post']",
-    "follow": "[data-testid='{user_id}-follow']",
-    "following": "[data-testid='{user_id}-unfollow']",
+    "tweet": "article:has(a[href$='/status/{tweet_id}'] time), article:has(a[href$='/status/{tweet_id}'][data-status='active'])",
+    "composer": "[data-testid='tweetTextarea_0'], [role='dialog'] textarea",
+    "send": "[data-testid='tweetButton'], [data-testid='tweetButtonInline'], [role='dialog'] form button[data-slot='xds-button']:not([aria-label])",
+    "file_input": "input[data-testid='fileInput'], [role='dialog'] input[type='file']",
+    "like": "[data-testid='like'], [data-engagement-action='like'] button[aria-pressed='false']",
+    "liked": "[data-testid='unlike'], [data-engagement-action='like'] button[aria-pressed='true']",
+    "bookmark": "[data-testid='bookmark'], [data-engagement-action='bookmark'] button[aria-pressed='false']",
+    "bookmarked": "[data-testid='removeBookmark'], [data-engagement-action='bookmark'] button[aria-pressed='true']",
+    "retweet": "[data-testid='retweet'], [data-engagement-action='retweet'] button",
+    "quote": "[role='menu'] a[href='/compose/post'], [role='menu']:has(use[href='#icon-repost']) [data-slot='xds-menu-item']:not(:has(use[href='#icon-repost']))",
+    "follow": "[data-testid='{user_id}-follow'], main button[data-slot='xds-button'][aria-label$='@{handle}' i].bg-btn-primary",
+    "following": "[data-testid='{user_id}-unfollow'], main button[data-slot='xds-button'][aria-label$='@{handle}' i]:not(.bg-btn-primary)",
     "confirm": "[data-testid='confirmationSheetConfirm']",
     "sent_link": "[data-testid='toast'] a[href*='/status/']",
     "challenge": "iframe[src*='arkoselabs'], iframe[src*='captcha'], iframe[src*='challenges.cloudflare']"
@@ -35,5 +35,11 @@
     "/i/flow/consent",
     "/i/flow/single_sign_on"
   ],
-  "create_tweet": "/CreateTweet"
+  "writes": {
+    "post": "/(?:CreateTweet|CreateNoteTweet|createTweetNoteTweetMutation)(?:$|\\?)",
+    "like": "/FavoriteTweet(?:$|\\?)",
+    "bookmark": "/(?:CreateBookmark|BookmarkAdd)(?:$|\\?)",
+    "follow": "/1\\.1/friendships/create\\.json(?:$|\\?)",
+    "unfollow": "/1\\.1/friendships/destroy\\.json(?:$|\\?)"
+  }
 }

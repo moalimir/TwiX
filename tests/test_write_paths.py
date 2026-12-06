@@ -181,8 +181,8 @@ def test_focus_emulation() -> None:
 
 
 def test_guard_layouts() -> None:
-    """Classic layout: handle from the account button. Newer layout: language-neutral icon hook,
-    handle from the profile link, and writes pause before any click."""
+    """Classic layout: handle from the account button. New web app: language-neutral icon hook and
+    handle from the profile link. Either way another account pauses before any click."""
     class Loc:
         def __init__(self, found):
             self.found = found
@@ -210,12 +210,74 @@ def test_guard_layouts() -> None:
     assert browser_adapter.guard(classic, "me") == "me"
     newer = page({"icon-person": {"text": "Profile", "href": "/me"}})
     assert browser_adapter.signed_in_handle(newer) == "me"
-    for expected, reason in (("me", "newer page layout"), ("other", "wrong account")):
+    assert browser_adapter.guard(newer, "me") == "me"
+    try:
+        browser_adapter.guard(newer, "other")
+        raise AssertionError("guard passed")
+    except browser_adapter.Stop as exc:
+        assert exc.code == browser_adapter.PAUSE and "wrong account" in str(exc), exc
+
+
+def test_writes_confirmed_by_x_response() -> None:
+    """Both apps' write calls match; preflights do not; X's refusal pauses; no response falls back
+    to the page state."""
+    class Response:
+        def __init__(self, url, method="POST", status=200, body=None):
+            self.url, self.status, self.body = url, status, body if body is not None else {"data": {}}
+            self.request = type("Request", (), {"method": method})()
+
+        def json(self):
+            return self.body
+
+    match = browser_adapter.write_response
+    assert match("post")(Response("https://x.com/i/api/graphql/a1/CreateTweet"))  # classic
+    assert match("post")(Response("https://api.x.com/graphql/b2/createTweetNoteTweetMutation"))  # new app
+    assert not match("post")(Response("https://api.x.com/graphql/b2/CreateTweet", method="OPTIONS"))
+    assert not match("post")(Response("https://api.x.com/graphql/c3/CreateTweetDraft"))
+    assert match("bookmark")(Response("https://api.x.com/graphql/d4/BookmarkAdd"))
+    assert match("bookmark")(Response("https://x.com/i/api/graphql/d4/CreateBookmark"))
+    assert match("follow")(Response("https://api.x.com/1.1/friendships/create.json"))
+    assert not match("follow")(Response("https://api.x.com/1.1/friendships/destroy.json"))
+    note = {"data": {"notetweet_create": {"tweet_results": {"result": {"rest_id": "1901"}}}}}
+    assert browser_adapter.created_id(note) == "1901"
+
+    class Wait:
+        def __init__(self, response):
+            self.value = response
+
+        def __enter__(self):
+            if self.value is None:
+                raise TimeoutError
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def page(response):
+        return type("Page", (), {"expect_response": lambda self, pred, timeout: Wait(response),
+                                 "locator": lambda self, sel: type("L", (), {"first": None})()})()
+
+    with patch.object(browser_adapter, "click"), patch.object(browser_adapter, "visible", lambda loc, ms=0: loc == "done"):
+        ok = Response("https://api.x.com/graphql/e5/FavoriteTweet")
+        assert browser_adapter.toggle(page(ok), "like", "button", "not-yet") == {"ok": True}
+        refused = Response("https://api.x.com/graphql/e5/FavoriteTweet", body={"errors": [{"code": 139}]})
         try:
-            browser_adapter.guard(newer, expected)
-            raise AssertionError("guard passed")
+            browser_adapter.toggle(page(refused), "like", "button", "done")
+            raise AssertionError("refusal passed")
         except browser_adapter.Stop as exc:
-            assert exc.code == browser_adapter.PAUSE and reason in str(exc), exc
+            assert exc.code == browser_adapter.PAUSE and "refused the like" in str(exc)
+        assert browser_adapter.toggle(page(None), "like", "button", "done") == {"ok": True}
+        assert browser_adapter.toggle(page(None), "like", "button", "not-yet") == {"error": "like not confirmed"}
+
+
+def test_new_app_hooks_format() -> None:
+    """Hooks format with each placeholder they use, and the follow hook needs the handle."""
+    sel = browser_adapter.SEL
+    hooks = {"user_id": "7", "handle": "ada", "tweet_id": "9"}
+    for key, value in sel.items():
+        assert "{" not in value.format(**hooks), key
+    assert "[aria-label$='@ada' i]" in sel["follow"].format(**hooks)
+    assert "data-engagement-action='like'" in sel["like"] and "aria-pressed='true'" in sel["liked"]
 
 
 def test_keep_open() -> None:
@@ -302,6 +364,8 @@ if __name__ == "__main__":
     test_keep_open()
     test_focus_emulation()
     test_guard_layouts()
+    test_writes_confirmed_by_x_response()
+    test_new_app_hooks_format()
     for test in (test_scheduler_pauses_on_refused_write, test_extension_relay, test_browser_engine_settings,
                  test_browser_service_helpers):
         with tempfile.TemporaryDirectory() as d:

@@ -22,6 +22,9 @@ By default the browser opens for one action and closes after it. With execution.
 set (loopback only), the adapter attaches to the always-on browser run by
 scripts/browser_service.py, opens one tab, and closes only that tab.
 
+Each write is confirmed by X's own response to it (CreateTweet, FavoriteTweet, a bookmark, or a
+friendship change), on X's classic layout and its new web app alike; the page state is the fallback.
+
 Stealth: a visible window, no viewport, user agent, or header overrides, and clicks and typing as
 real input events with human-paced pauses. The page reports itself visible and focused even when the
 window is off screen or behind other apps (focus emulation). The profile (execution.browser.profile_dir) belongs to
@@ -38,7 +41,7 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -95,12 +98,29 @@ def url_for(job: dict) -> str:
 
 
 def created_id(payload) -> str | None:
-    """The new post ID from X's CreateTweet response."""
+    """The new post ID from X's CreateTweet (or long-post) response."""
+    for key in ("create_tweet", "notetweet_create"):
+        try:
+            value = str(payload["data"][key]["tweet_results"]["result"]["rest_id"])
+        except (KeyError, TypeError):
+            continue
+        return value if NUMERIC.match(value) else None
+    return None
+
+
+def write_response(kind: str):
+    """Matches X's response to a write; the new app's cross-origin preflight (OPTIONS) is skipped."""
+    pattern = re.compile(SPEC["writes"][kind])
+    return lambda response: response.request.method == "POST" and bool(pattern.search(response.url))
+
+
+def accepted(response) -> bool:
+    """X took the write: a 2xx status and, for GraphQL, no errors in the body."""
     try:
-        value = str(payload["data"]["create_tweet"]["tweet_results"]["result"]["rest_id"])
-    except (KeyError, TypeError):
-        return None
-    return value if NUMERIC.match(value) else None
+        body = response.json()
+    except Exception:
+        body = None
+    return 200 <= response.status < 300 and not (isinstance(body, dict) and body.get("errors"))
 
 
 def status_id(href: str | None) -> str | None:
@@ -147,8 +167,6 @@ def guard(page, expected: str | None) -> str:
         raise Stop(PAUSE, "login required: the TwiX browser profile is signed out")
     if expected and handle.lower() != expected.lower():
         raise Stop(PAUSE, f"wrong account: signed in as @{handle}, not @{expected}")
-    if not page.locator(SEL["classic_layout"]).count():
-        raise Stop(PAUSE, "X served its newer page layout to this account; TwiX writes only on the classic layout so far")
     return handle
 
 
@@ -181,16 +199,38 @@ def human_type(page, text: str) -> None:
             pause(0.2, 0.7)
 
 
+def text_of(locator) -> str:
+    return locator.evaluate("e => e.value ?? e.innerText") or ""  # the new app's composer is a textarea
+
+
+def toggle(page, kind: str, button, done) -> dict:
+    """Click a like, bookmark, or follow control; X's response to it is the confirmation."""
+    try:
+        with page.expect_response(write_response(kind), timeout=15_000) as response:
+            click(page, button)
+            confirm = page.locator(SEL["confirm"]).first
+            if kind == "unfollow" and visible(confirm, 5_000):
+                pause(0.4, 1.0)
+                click(page, confirm)
+    except Exception:  # no response seen: fall back to the page state
+        return {"ok": True} if visible(done, 5_000) else {"error": f"{kind} not confirmed"}
+    if not accepted(response.value):
+        raise Stop(PAUSE, f"X refused the {kind} (HTTP {response.value.status})")
+    return {"ok": True}
+
+
 def send(page, job: dict) -> str | None:
     """Click send and return the new post ID from X's response, else from the sent toast."""
     button = page.locator(SEL["send"]).first
     for _ in range(60):  # media uploads keep the button disabled
-        if button.get_attribute("aria-disabled") != "true":
+        if button.get_attribute("aria-disabled") != "true" and button.get_attribute("disabled") is None:
             break
         time.sleep(1)
     pause()
-    with page.expect_response(re.compile(re.escape(SPEC["create_tweet"])), timeout=30_000) as response:
+    with page.expect_response(write_response("post"), timeout=30_000) as response:
         click(page, button)
+    if not accepted(response.value):
+        raise Stop(PAUSE, f"X refused the post (HTTP {response.value.status})")
     try:
         tweet_id = created_id(response.value.json())
     except Exception:
@@ -216,26 +256,19 @@ def act(page, job: dict, expected: str | None) -> dict:
         return {"ok": True, "username": handle}
     pause(1.2, 3.0)
     if action in USER_TARGET:
-        follow = page.locator(SEL["follow"].format(user_id=job["user_id"])).first
-        following = page.locator(SEL["following"].format(user_id=job["user_id"])).first
-        if not visible(page.locator(f"{SEL['follow']}, {SEL['following']}".format(user_id=job["user_id"])).first):
+        # /i/user/{id} redirects to the handle; the new app's follow control is labelled with it
+        match = re.fullmatch(r"/(\w{1,15})", urlsplit(page.url).path)
+        hooks = {"user_id": job["user_id"], "handle": match[1] if match else ""}
+        follow = page.locator(SEL["follow"].format(**hooks)).first
+        following = page.locator(SEL["following"].format(**hooks)).first
+        if not visible(page.locator(f"{SEL['follow']}, {SEL['following']}".format(**hooks)).first):
             raise Stop(NOT_SENT, "profile not shown (suspended, blocked, or page changed)")
         if action == "follow":
-            if following.count():
-                return {"ok": True}
-            click(page, follow)
-            return {"ok": True} if visible(following, 10_000) else {"error": "follow not confirmed"}
-        if follow.count():
-            return {"ok": True}
-        click(page, following)
-        confirm = page.locator(SEL["confirm"]).first
-        if visible(confirm, 5_000):
-            pause(0.4, 1.0)
-            click(page, confirm)
-        return {"ok": True} if visible(follow, 10_000) else {"error": "unfollow not confirmed"}
+            return {"ok": True} if following.count() else toggle(page, "follow", follow, following)
+        return {"ok": True} if follow.count() else toggle(page, "unfollow", following, follow)
     if action in ("post", "reply"):
         composer = page.locator(SEL["composer"]).first
-        if not visible(composer) or not composer.inner_text().strip():
+        if not visible(composer) or not text_of(composer).strip():
             raise Stop(PAUSE, "composer did not open with the text (page changed)")
         if job["media"]:
             page.locator(SEL["file_input"]).first.set_input_files(job["media"])
@@ -264,8 +297,10 @@ def act(page, job: dict, expected: str | None) -> dict:
     on, done = (SEL["like"], SEL["liked"]) if action == "like" else (SEL["bookmark"], SEL["bookmarked"])
     if tweet.locator(done).count():
         return {"ok": True}
-    click(page, tweet.locator(on).first)
-    return {"ok": True} if visible(tweet.locator(done).first, 10_000) else {"error": f"{action} not confirmed"}
+    button = tweet.locator(on).first
+    if not button.count():
+        raise Stop(PAUSE, f"{action} button not found (page changed)")
+    return toggle(page, action, button, tweet.locator(done).first)
 
 
 def settings() -> tuple[str | None, dict]:
