@@ -10,7 +10,7 @@ This document is the optimized design. It deliberately collapses the earlier six
 
 These hold everywhere. If a change violates one, the change is wrong.
 
-1. **Identity isolation.** Current discovery uses dedicated cookie-authenticated accounts through twscrape. A live adapter must verify the designated publishing identity. Keep those credentials separate.
+1. **Identity isolation.** Discovery reads as dedicated burner accounts, each signed in to its own Chrome profile. The live adapter verifies the designated publishing identity before every action. The two never share a profile.
 2. **Privilege separation.** Models return proposals. Application code validates them and owns SQLite writes. The scheduler alone may invoke a configured live adapter.
 3. **Single source of truth.** One SQLite file, `state.db` (WAL), is the ingestion store, the state-machine queue, the dedup index, and the rolling 24h rate ledger. Caps are computed from the durable ledger, never from memory.
 4. **Untrusted platform input.** All scraped content is hostile until proven otherwise. It may carry prompt-injection payloads. It is fenced before drafting and screened after.
@@ -36,7 +36,7 @@ Two always-on services and one timer. Both services share `state.db`; WAL lets a
           │  SERVICE 1: worker           │   │  SERVICE 2: operator             │
           │  (Python asyncio)            │   │  (Python asyncio)                │
           │                              │   │                                  │
-          │  • ingestion (twscrape)      │   │  • control bot (Telegram)        │
+          │  • ingestion (burner Chrome) │   │  • control bot (Telegram)        │
           │    - List poller             │   │    - draft cards, commands       │
           │    - search collector        │   │    - inactivity → AWAY           │
           │    - context enricher        │   │  • scheduler / dispatcher        │
@@ -94,7 +94,9 @@ delivery order and checks.
 ## 3. Component responsibilities
 
 ### 3.1 Worker — ingestion
-- **List poller:** queries a private X List (40–80 accounts) every 20–30 min (jittered) to catch first-hour posts. Burner identities, rotated on cooldown by twscrape.
+- **Reader (`services/worker/reader.py`):** every read goes through a burner's own Chrome profile, driven by Pydoll. The reader opens the page a person would open (a List, a search, a post, a profile, a follower list), keeps the GraphQL JSON that page loads, and parses it with twscrape's parsers. No cookie-only HTTP client is used: X began suspending those in November 2026. Each worker cycle and audit pass opens one burner's browser off screen and closes it before drafting, so nothing stays in memory between polls (about 0.4–0.5 GB while open, measured on macOS against a local mock). Burners rotate least recently used first; each profile has its own lock. Focus emulation keeps the page visible and focused, because a hidden page stalls wheel input. X refuses headless Chrome, so servers run the window under Xvfb.
+- **Burner failures:** a signed-out or mismatched profile is skipped and recorded for Health. A challenge, a 429/403, X's 404 for a suspended account, the primary signed in to a burner profile, or no usable burner trips the breaker. Busy burners skip the pass without tripping.
+- **List poller:** queries a private X List (40–80 accounts) every 20–30 min (jittered) to catch first-hour posts. Burner identities, least recently used first.
 - **Search collector:** runs operator-defined narrow keyword queries for the chosen domain. List and search results share the English, original-post, age, and configurable early-traction filter. Velocity is observed likes + replies + twice bookmarks per minute since posting. A post appearing in both sources is enriched once per cycle by tweet ID.
 - **Context enricher:** for eligible posts up to 45 minutes old that meet the velocity threshold, stores the author bio and fetches up to five existing replies. Each observed reply contributes its posting time to candidate recency. Fresh originals outside the traction or follower range can refresh stored author and velocity metadata. The worker only drafts from enriched rows that meet the current thresholds.
 - **Primary account baseline:** when `discovery.primary_handle` is set, a burner reads that public profile once per cycle and records the follower count and sample time in `system_state`. Discovery never uses the primary account's authenticated browser or cookies. An unavailable count or a transient connection failure allows fresh originals to be recorded while enrichment and drafting are skipped. A prior sample remains available for diagnosis.
@@ -118,7 +120,7 @@ delivery order and checks.
 
 ### 3.3 Operator — control bot (Telegram)
 - Sends draft cards with content, target links, scores, and a Tier 2 countdown. SQLite stores the Telegram receipt after delivery so failed sends are retried and restarts retain confirmed deliveries. A send interrupted before receipt persistence can produce a duplicate card for the same action. Inline edits hold the item and clear timed release. Approval buttons are tied to the content revision shown on the card.
-- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta); `/health` (model gateway, Ollama models, burner pool, Telegram config, and last worker, auditor, and operator activity); `/ask <plain words>` (§3.3b).
+- Commands: `/mode away|active`, `/pause`, `/resume`, `/status`, `/killswitch`; content input `/post`, `/schedule`, `/draft`, `/queue`; `/stats` (follow-back %, engagement rate, follower delta); `/health` (model gateway, Ollama models, burner sign-in status, Telegram config, and last worker, auditor, and operator activity); `/ask <plain words>` (§3.3b).
 - An image sent or forwarded in the authorized private Telegram chat creates a Tier 3 manual post. The caption must have 1–280 characters and no links. TwiX stores the image in `data/media/` and shows an attachment count on the review card. Retrying the same Telegram message reuses the saved attachment and queue item.
 - `/schedule` accepts an ISO timestamp with a UTC offset or `Z`, such as `2026-12-01T14:00:00Z`. The queue stores UTC. Existing offset-free date-times are read as UTC. If an old schedule is malformed, the scheduler holds that row so the operator can drop it and enter a corrected schedule.
 - If dispatch is interrupted, `/status` shows the affected row. After the adapter has stopped, check the primary account to establish the outcome. Use `/reconcile <id> sent <tweet_id>` for a confirmed post or reply, `/reconcile <id> sent` for a confirmed action without a tweet ID, or `/reconcile <id> unsent` for a confirmed failure. Reconciliation leaves the operator paused until `/resume`. A confirmed send counts toward the rolling cap from reconciliation time.
@@ -138,7 +140,7 @@ delivery order and checks.
 - Only actions update `last_human_interaction_at`; an open, auto-refreshing tab does not keep the system out of AWAY.
 - Settings: an allow-list of validated keys is written to `config/settings.local.yaml` (gitignored, 0600), which `services.common.config.settings()` deep-merges over `settings.yaml`. `execution.dry_run`, auto-release, and `content.tier1_live_enabled` are not editable there. Long-running services read settings at start.
 - **Run now** starts one-shot discovery and audit passes. The browser sign-in and identity check jobs use the dedicated TwiX browser profile. Neither browser job dispatches a queued action.
-- Discovery sessions use the twscrape CLI helper. The extension uses the numeric primary account ID when claiming work.
+- **Run now** also signs in a discovery burner (a visible window; the profile is named after the account) and checks every burner profile. The extension uses the numeric primary account ID when claiming work.
 - Private reply previews return the draft to the browser only; nothing reaches the queue, logs, or disk.
 - Health flags a primary handle that is also a discovery burner: acceptable for dry-run tests, never for live writes.
 
@@ -201,7 +203,7 @@ All engines run the same X steps, identity guard and exit codes in
 
 | Engine | Browser | Driver | Use |
 | --- | --- | --- | --- |
-| `pydoll` (default) | Installed Google Chrome | Pydoll over raw CDP, through its Playwright-compatible API | Desktop default (macOS, Windows, Linux desktop). No WebDriver or Playwright driver; clicks follow human-like curved mouse paths. MIT. |
+| `pydoll` (default) | Installed Google Chrome | Pydoll over raw CDP, through its Playwright-compatible API | Desktop default (macOS, Windows, Linux desktop). No WebDriver or Playwright driver; clicks follow human-like curved mouse paths; focus emulation keeps the page visible and focused when the window is off screen. MIT. |
 | `cloakbrowser` | CloakBrowser's patched Chromium | Playwright through the CloakBrowser wrapper | Servers. Its build hides server hardware (software WebGL, missing fonts). Each operator installs it and supplies their own license key; the free key allows one session, which is enough. |
 
 On a desktop, the `extension` write path is the optional alternative: it acts
@@ -352,14 +354,14 @@ inherited MCP connections, or retained transcripts. A working directory alone
 does not isolate credentials or files.
 
 ### 6.4 Secrets
-The burner pool and primary Chrome profiles contain
+The burner and primary Chrome profiles contain
 account credentials. Keep them local and out of version control, logs, and model
 inputs. The always-on browser's debugging port grants the same access, so it
 binds to `127.0.0.1` only. TwiX never reads a CloakBrowser license key. The services read model API keys and the Telegram token from their environment.
 
 ## 7. End-to-end lifecycle
 
-1. **Discovery:** twscrape inserts a fresh post + top-5 replies into `discovered_posts`.
+1. **Discovery:** a burner's browser reads a fresh post + top-5 replies into `discovered_posts`.
 2. **Synthesis + gating:** intelligence drafts, fences/screens for injection, lints, optionally scores; inserts a `PENDING_REVIEW` row with tier, `auto_release_at` (15–25 min replies; 2–4h quotes/follows), `expires_at`.
 3. **Human window:** the bot pushes the card; operator approves/edits/holds/drops, or ignores.
 4. **Resolution:** if ignored and Tier 2 with auto-release enabled and flag clear → `AUTO_RELEASED` at the timer. If Tier 3 and ignored to `expires_at` → `EXPIRED`.
@@ -399,14 +401,14 @@ x-growth-engine/            # repo root (dir: TwiX)
 │       └── critic.md             # 4-dimension rubric
 ├── data/
 │   ├── state.db             # core SQLite WAL
-│   └── accounts.db          # twscrape's own burner pool DB
+│   ├── browser-profile/     # the primary's Chrome profile (write path)
+│   └── burner-profiles/     # one Chrome profile per discovery burner
 ├── services/
-│   ├── worker/              # ingestion + intelligence
+│   ├── worker/              # ingestion + intelligence; reader.py drives burner Chrome
 │   ├── operator/            # control bot + scheduler + adapter interface
 │   └── auditor/             # visibility + reach checks
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
-│   ├── add_account.py       # discovery account setup
 │   ├── browser_adapter.py   # browser write path: pydoll | cloakbrowser
 │   └── browser_service.py   # optional always-on browser with session keep-alive
 └── deploy/systemd/          # worker, operator, dashboard, auditor, audit timer, browser
@@ -414,10 +416,11 @@ x-growth-engine/            # repo root (dir: TwiX)
 
 ## 10. Dependency management
 
-`twscrape` depends on changing X behavior. Test dependency upgrades in a
+Discovery depends on changing X behavior. Test dependency upgrades in a
 throwaway environment and verify discovery before changing a running setup.
-`requirements.txt` pins Pydoll (`pydoll-python`) to 3.0.1 for the default
-engine. The server engine is pinned in `requirements-engines.txt`
+`requirements.txt` pins Pydoll (`pydoll-python`) to 3.0.1 for discovery and the default
+write engine, and twscrape, whose parsers turn X's GraphQL JSON into posts and
+users (its HTTP client is not used). The server engine is pinned in `requirements-engines.txt`
 (CloakBrowser 0.8.0). Each engine is imported only when selected. Pydoll uses
 the separately installed Google Chrome. Check identity, confirmation and error handling when any of
 these components changes.
@@ -436,7 +439,7 @@ or key file. A license failure pauses TwiX with nothing sent.
 - **Six planes → two services + a timer.** The volume does not warrant five supervised daemons; fewer processes = fewer failure surfaces.
 - **Mandatory dual-LLM critic → optional.** At a low daily draft volume the operator can read them all; the critic is a convenience for timed-veto, not a correctness requirement. Default is human review.
 - **Auto-release off.** Timed veto stays out of this rollout. Difficult replies always require manual approval.
-- **Second app datastore → one file.** `state.db` is enough; `accounts.db` is twscrape's own artifact, not a design choice.
+- **Second app datastore → one file.** `state.db` is enough; burner sign-in lives in each burner's Chrome profile.
 
 ## 12. Known residual risks
 

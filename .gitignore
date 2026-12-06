@@ -6,7 +6,7 @@ data/*.lock
 data/*.db-wal
 data/*.db-shm
 data/media/
-accounts.db
+data/burner-profiles/
 # python
 __pycache__/
 *.pyc

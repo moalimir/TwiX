@@ -59,19 +59,6 @@ Hook TwiX's intelligence step (`drafter`, `screen`, `critic`) to an existing age
 
 ---
 
-## Browser-assisted discovery session refresh
-
-Add an on-demand command that reuses a dedicated, persistent browser profile for the discovery account, driven by the same Pydoll engine as the write path. It removes the manual cookie copy-and-paste step when the browser already has a valid session.
-
-1. Open the discovery profile. If X asks for sign-in or verification, the operator completes it in the browser.
-2. Read only the `auth_token` and `ct0` cookies scoped to `x.com` and pass them in memory to the existing `twscrape` importer for `data/accounts.db`.
-3. Run one read-only discovery cycle to verify the session. If a breaker is already active, report it and leave resuming to the operator.
-
-Keep the profile outside the repository and separate from everyday Chrome and the primary publishing profile. Keep cookie values out of command arguments, the clipboard, and logs. Use the command on demand. If X has ended the browser session, the operator signs in again.
-
-
----
-
 ## Harness-assisted replies for difficult conversations
 
 Add an on-demand drafting option for substantive comments, technical disagreements, and sensitive responses to inbound messages. The operator supplies a public thread or selects the message and the relevant conversation history. Routine interactions stay on the simpler path.

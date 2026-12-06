@@ -33,7 +33,7 @@ def test_pass_contention(tmp_path):
             assert parent.poll(5) and parent.recv()
             with (patch.dict(jobs.PASS_LOCKS, paths), patch.object(jobs.subprocess, "Popen") as launch,
                   patch.object(worker, "DISCOVERY_LOCK", discovery), patch.object(worker, "settings", return_value={}),
-                  patch.object(worker.ingest, "make_api") as api, patch.object(auditor, "AUDIT_LOCK", audit),
+                  patch.object(worker.reader, "open_reader") as api, patch.object(auditor, "AUDIT_LOCK", audit),
                   patch.object(auditor, "settings", return_value={}), patch.object(auditor, "run_once") as audit_pass):
                 for name, lock in paths.items():
                     if path != lock:

@@ -23,7 +23,8 @@ set (loopback only), the adapter attaches to the always-on browser run by
 scripts/browser_service.py, opens one tab, and closes only that tab.
 
 Stealth: a visible window, no viewport, user agent, or header overrides, and clicks and typing as
-real input events with human-paced pauses. The profile (execution.browser.profile_dir) belongs to
+real input events with human-paced pauses. The page reports itself visible and focused even when the
+window is off screen or behind other apps (focus emulation). The profile (execution.browser.profile_dir) belongs to
 the primary account only; the adapter checks the signed-in handle against
 discovery.primary_handle before every action.
 """
@@ -37,12 +38,12 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SPEC = json.loads((ROOT / "extension" / "twix-session" / "x_actions.json").read_text())
-SEL = SPEC["selectors"]
+from services.common.xpage import SEL, SPEC, challenged  # noqa: E402
+
 LOCK = ROOT / "data" / "browser.lock"
 WRITES = ("post", "reply", "quote")
 TWEET_TARGET = ("reply", "quote", "like", "bookmark")
@@ -91,11 +92,6 @@ def url_for(job: dict) -> str:
     if action in TWEET_TARGET:
         return urls["status"].format(tweet_id=job["tweet_id"])
     return urls["login" if action == "login" else "home"]
-
-
-def challenged(url: str) -> bool:
-    path = urlsplit(url).path.rstrip("/")
-    return any(path == p or path.startswith(p + "/") for p in SPEC["challenge_paths"])
 
 
 def created_id(payload) -> str | None:
@@ -329,11 +325,20 @@ def start_page(stack: ExitStack, engine: str, profile: Path, args: list[str], cd
         if engine == "pydoll":
             keep_open(context, existing)
         stack.callback(page.close)
-        return page
+        return focus(page, engine)
     context = playwright.chromium.launch_persistent_context(
         user_data_dir=str(profile), channel="chrome", headless=False, no_viewport=True, args=args)
     stack.callback(context.close)
-    return context.pages[0] if context.pages else context.new_page()
+    return focus(context.pages[0] if context.pages else context.new_page(), engine)
+
+
+def focus(page, engine: str):
+    """A window behind other apps reports itself hidden and unfocused, and Chrome then stalls input.
+    Focus emulation keeps the page visible and focused without taking the desktop's focus.
+    Playwright (the CloakBrowser engines) already enables it on every page; Pydoll does not."""
+    if engine == "pydoll":
+        page.tab.execute_command({"method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": True}})
+    return page
 
 
 @contextmanager

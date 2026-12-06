@@ -49,8 +49,8 @@ Grounded in the current code:
 - `retweet` exists at no layer. Pure retweet carries no voice. **Dropped in
   favor of `quote`** (lane B), which adds the operator's take.
 - Phase 6 supports Telegram photos and image documents through the `post` queue,
-  review, and dry-run path. Live media posting requires a verified adapter
-  that supports X API media upload.
+  review, and dry-run path. The browser adapter attaches the files; live media
+  posting waits until that upload passes its live check (`media_upload_verified`).
 - The default live adapter drives a dedicated profile through a selectable
   engine: Pydoll with installed Chrome (default, desktop) or CloakBrowser
   (servers). An optional
@@ -62,8 +62,8 @@ Grounded in the current code:
 
 X embeds image and video only. PDF becomes rendered page-images or a link; HTML
 becomes a screenshot or a link. The operator forwards an image with a caption to
-the bot (or posts by hand). TwiX queues, reviews, and dry-runs it. Live posting waits on a
-media-capable adapter.
+the bot (or posts by hand). TwiX queues, reviews, and dry-runs it. Live posting waits on the
+browser adapter's media live check.
 
 ## Voice profiles
 
@@ -115,10 +115,12 @@ and auto-release off.
 ### 0. Stabilize the baseline (live soak pending)
 
 Baseline hardening has landed, including the Telegram `allowed_updates` polling
-fix, dispatch status, draft warnings, and search terms. Run the read-only
-discovery soak and confirm an expired session
-is reported and the breaker holds. **Exit:** routine discovery and Telegram
-review run cleanly without any new code.
+fix, dispatch status, draft warnings, and search terms. Discovery now reads
+through each burner's own Chrome profile (`services/worker/reader.py`), verified
+offline and in real Chrome against a local mock of X. Sign in at least one
+phone-verified burner, run the read-only discovery soak, and confirm a
+signed-out burner is reported and the breaker holds. **Exit:** routine discovery
+and review run cleanly without any new code, and X's live page data parses.
 
 ### 1. 9Router gateway provider (the spine)
 
@@ -213,27 +215,23 @@ reviews, and dry-runs it as a `post` with media, using the existing post caps an
 
 These pieces are adapter-independent: the whole forward → queue → review →
 `DRY_RUN` path builds and tests offline now, with a focused test. TwiX passes
-local paths to the adapter. The live media pilot requires a supported X API
-adapter that uploads the attachment, verifies the publishing identity, and
-confirms the individually approved post.
+local paths to the adapter. The live media pilot runs on the browser path: the
+adapter attaches the files, verifies the publishing identity, and confirms the
+individually approved post by its new `tweet_id`.
 
 ## Deferred / out of scope
 
 - **Live media posting.** The forward → queue → review → dry-run path ships in
-  Phase 6. Going live requires a verified media-capable X API adapter. Until
+  Phase 6. Going live waits on the browser adapter's media live check. Until
   then media reaches `DRY_RUN` only, and the operator can still post by hand. An
   optional local markdown-to-PNG card render (headless browser) sent to Telegram is a
   convenience on top.
 - **Retweet.** Use `quote` instead.
 - **Telegram-channel news source.** Add later as a second source adapter; no
   pipeline change required.
-- **Live publishing is a separate release.** Pilot each supported action type
-  with a verified API adapter, a confirmed publishing identity, and individual
-  operator approval. Timed veto and adaptive allocation have separate opt-ins.
-  X prohibits website scripting and automated likes. AI-powered automated
-  reply bots also require X's prior written approval and must meet its
-  reply-specific rules.
-  [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+- **Live publishing follows the rollout below.** Pilot each action type on the
+  browser path with a confirmed publishing identity and individual operator
+  approval. Timed veto and adaptive allocation have separate opt-ins.
 
 ## Isolation and verification
 
@@ -251,6 +249,11 @@ confirms the individually approved post.
 
 ## Risks
 
+- Account risk on the write path. X's automation rules restrict scripted use of
+  its website, and X has no published tolerance. TwiX mitigates with the
+  primary's own browser profile, human-paced input, low ledger caps, operator
+  approval of every action, and breakers that fail closed.
+  [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 - Quality is enforced by the gate plus operator review — invest there, not in
   volume. Original content (lane D) carries higher factual risk than replies; a
   wrong fact posted as the operator's own is costly, so grounding is mandatory.
@@ -265,13 +268,121 @@ confirms the individually approved post.
   matured outcomes to move, which take time at low volume. Keep them running per
   the objectives, but read their output as provisional until enough data exists.
 
-## Scheduling and browser execution
+## Rollout: implementation → live check → finalization
 
 The scheduler enforces waking hours, cooldowns and ledger caps across adapters.
 The browser adapter runs the selected engine (Pydoll or CloakBrowser) on the
-dedicated profile, per action or attached to the
-always-on browser service. The extension runs in its assigned Chrome profile.
-Live verification order: Pydoll on macOS (per action, then always-on), the
-extension on macOS, then CloakBrowser on a Linux server under Xvfb. Keep dry
-run on until each passes.
-The supported public pilot still requires a verified X API adapter under FR-E3.
+dedicated profile, per action or attached to the always-on browser service. The
+extension runs in its assigned Chrome profile. Every step below keeps
+auto-release off. Dry run stays on until stage B, step B1.4.
+
+### Stage A — Implementation (offline, dry run on)
+
+1. **Finish phase 0.** Sign in a phone-verified burner (Health → Sign in a
+   discovery burner). Run the read-only discovery soak. Confirm each read type
+   parses X's live data, a signed-out burner is reported, and the breaker holds.
+   Record Chrome's memory while a signed-in session is open.
+2. **Finish the voice.** Replace the three temporary voice samples with reviewed
+   ones (phase 1).
+3. **Dry-run soak, 3+ days.** Run the worker, operator, auditor and dashboard
+   together. Review in the dashboard. Check in `audit_log` that `DRY_RUN` rows
+   respect waking hours, cooldowns and the `budgets` caps.
+4. **Pre-flight.** Run `python scripts/init_db.py`, both test suites and
+   `pip check`. The dashboard Health view must be green, with no identity
+   overlap between the primary and the burners. The operator backs up
+   `data/state.db`.
+
+**Exit:** soak clean, health green.
+
+### Stage B — Live check (one path at a time, every action approved by hand)
+
+Preconditions for each path:
+- The auditor runs (`python -m services.auditor.main --loop`).
+- A control surface exists: Telegram, or `execution.live_without_telegram: true`
+  with the dashboard.
+- Pause and the kill switch were tested in dry run.
+- Pilot caps are lowered: 1–2 `writes_per_day`, 1 follow, 0 warm-ups.
+
+Order: Pydoll per action, Pydoll always-on, the extension, then CloakBrowser.
+
+**B1. Pydoll, per action, macOS**
+1. Dashboard → Health → "Sign in the primary (TwiX browser)". Sign in by hand
+   in the window that opens.
+2. Run "Check the primary". The returned handle must equal
+   `discovery.primary_handle`.
+3. Run the failure drills while still in dry run:
+   - Run two actions at once: the second returns NOT_SENT (browser lock).
+   - Point the profile at the other engine: PAUSE.
+   - Sign the profile out: PAUSE with "login required".
+4. The operator sets `execution.dry_run: false`.
+5. Canary 1: one operator-written original `post`. Expect a captured
+   `tweet_id`, a ledger row, and a passing visibility audit.
+6. Canary 2: one `reply` to a public post the operator chooses. Never target a
+   burner: that mixes identities.
+7. Canary 3: one `quote`.
+8. Canary 4: one `follow`, then one `unfollow` on a later day.
+9. Uncertain-outcome drill: close the browser during a send. The row must need
+   reconciliation. Settle it with `reconcile` against what X shows.
+10. Media: one image `post`. Only if it publishes correctly, set
+    `media_upload_verified: true`.
+
+**Exit:** each action type sends cleanly at least 3 times over 2+ days. There
+is no challenge, and no visibility or reach breaker trips.
+
+**B2. Pydoll, always-on**
+1. Install the `local.twix.browser` launchd agent (`deploy/launchd/render.py`).
+   Set `cdp_url: http://127.0.0.1:9222`.
+2. Repeat canaries 1–2.
+3. Confirm the keep-alive check runs about every `keepalive_minutes`. The
+   browser and its tabs must survive each action.
+
+**Exit:** the profile stays signed in for 3+ days with no manual sign-in.
+
+**B3. Extension, macOS**
+1. Load `extension/twix-session` in the operator's own Chrome. Set
+   `write_path: extension` and `extension_primary_id`.
+2. Repeat the text canaries. The extension does not post media.
+
+**Exit:** 3 clean sends.
+
+**B4. CloakBrowser, Linux server**
+1. Install `requirements-engines.txt`. The operator supplies their own license
+   key; TwiX never handles it.
+2. Set a new `profile_dir` and `engine: cloakbrowser`.
+3. Start `twix-browser.service`. The worker and auditor units also run under
+   Xvfb, because discovery reads open a visible Chrome window.
+4. Sign in through a remote display reached over an SSH tunnel. Reach the
+   debugging port only through an SSH tunnel.
+5. Repeat B1.5–B1.9 and B2.3.
+
+Datacenter IP ranges are a reported X risk signal, so prefer a server on a home
+or business connection.
+
+**Exit:** the same as B1 and B2.
+
+If any step trips a breaker or shows a challenge, stop. Set
+`execution.dry_run: true`, fix the cause, add a regression test, and restart
+that step.
+
+### Stage C — Finalization
+
+1. **Record the evidence.** Fix any selector X changed in
+   `extension/twix-session/x_actions.json`, with a test. Date-stamp its `_note`
+   with what was verified.
+2. **Update the docs, only for what passed.** That covers the FR-E3 status,
+   the "unverified against live X" lines in ARCHITECTURE and AGENTS, the
+   per-path status in this plan, and README setup steps for each verified path.
+3. **Ramp the caps.** Raise `budgets` toward the PRD levels over about two
+   weeks. Auto-release, timed veto and adaptive allocation stay off until the
+   operator opts in to each.
+4. **Install supervision.** Install the launchd units (desktop) or the systemd
+   units (server). Schedule `data/state.db` backups. Write a one-page runbook:
+   breaker trip, re-sign-in, reconcile, kill switch.
+5. **Merge.** Review the branch, then open a PR from `feat/content-engine` to
+   `main` and tag the release.
+6. **Watch the first two weeks.** Track the phase 5 numbers (acceptance, edit
+   time, factual corrections) and the reach-decay breaker. Keep manual sending
+   available.
+
+**Done when:** the chosen paths are verified live and documented, the caps are
+at their objective levels, and two weeks pass with no unexplained breaker trip.

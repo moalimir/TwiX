@@ -9,7 +9,8 @@ scheduler disposes. One operator, one machine, one SQLite database.
 - `state.db` (SQLite, WAL) — single source of truth: ingestion store, work queue,
   rolling rate ledger, and state machine. Schema owned by `scripts/init_db.py`
   (idempotent, self-checking).
-- `services/worker` — discovery (twscrape, burner accounts) + intelligence
+- `services/worker` — discovery (`reader.py`: Pydoll drives each burner's own Chrome
+  profile; twscrape parses the GraphQL JSON) + intelligence
   (score → draft → injection-screen → lint → critic → enqueue). No write privilege.
 - `services/operator` — control bot (Telegram) + scheduler/dispatcher. The ONLY
   component that executes writes, through the executor (dry-run default). Live write paths
@@ -54,7 +55,7 @@ with `ls tests/test_*.py`. Run the dashboard JavaScript tests with
 
 ## Invariants (non-negotiable)
 
-- Identity isolation: reads via twscrape burners, writes only as the primary account
+- Identity isolation: reads only as burners (their own browser profiles), writes only as the primary account
   (its TwiX browser profile or its own Chrome via the extension).
   Never mix identities.
 - Privilege separation: the LLM writes only SQLite rows; only the scheduler invokes

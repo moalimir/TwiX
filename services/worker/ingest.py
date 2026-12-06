@@ -1,7 +1,7 @@
-"""Phase 1 ingestion: twscrape read pipeline into state.db.
+"""Phase 1 ingestion: the burner read pipeline into state.db.
 
-Read-only — burner identities only, zero outbound writes. twscrape is imported
-lazily by make_api so the pipeline can be tested with an injected API.
+Read-only — burner identities only, zero outbound writes. Reads go through an injected
+reader (services.worker.reader in production, fakes in tests) with twscrape's API shape.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from services.operator.queue_ops import enqueue_reaction, enqueue_relationship
 
 log = logging.getLogger("twix.worker.ingest")
 
-ACCOUNTS_DB = Path(__file__).resolve().parents[2] / "data" / "accounts.db"
 SMALL_ACCOUNT = 5000  # "engages down" threshold for the reciprocity signal
 DEFAULT_INTEREST_TERMS = ("AI", "LLM", "LLMs", "machine learning", "deep learning", "inference", "GPU",
                           "agents", "open source", "Ollama", "vLLM", "PyTorch", "fine-tuning", "RAG")
@@ -184,12 +183,7 @@ def upsert_candidate(con: sqlite3.Connection, row: dict) -> None:
     )
 
 
-# ---- twscrape-backed async pipeline (read-only) ----------------------------
-
-def make_api():
-    from twscrape import API
-    return API(str(ACCOUNTS_DB), raise_when_no_account=True, wait_timeout=15)
-
+# ---- async pipeline over the burner reader (read-only) ----------------------
 
 def _fresh_original(t, now: datetime, max_age: int) -> bool:
     return (t.inReplyToTweetId is None and not getattr(t, "retweetedTweet", None)

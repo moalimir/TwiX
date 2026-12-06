@@ -4,7 +4,6 @@ Items intentionally out of the current build scope, captured so they are not los
 
 ## Deferred integrations
 
-- **Discovery session refresh.** Revisit the browser-assisted import if the read-only soak shows that session renewal is a recurring burden. See [Ideas](Idea.md#browser-assisted-discovery-session-refresh).
 - **Broader harness integration.** Scheduled harness runs and a shared gateway provider are research options. The [implementation plan](IMPLEMENTATION_PLAN.md) starts with on-demand help for difficult conversations.
 
 ## Algorithm scorer hardening

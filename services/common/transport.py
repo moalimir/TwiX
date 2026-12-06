@@ -5,6 +5,8 @@ import re
 
 
 def failure_reason(error: Exception | str) -> str | None:
+    if type(error).__name__ == "NoBurner":  # before the text checks: its message may quote a sign-in error
+        return "burner_unavailable"
     status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
     text = str(error).lower().replace("_", " ").replace("-", " ")
     if "cloudflare" in text or "challenge" in text:
@@ -15,6 +17,4 @@ def failure_reason(error: Exception | str) -> str | None:
         return "http_403"
     if status == 401 or re.search(r"\b(?:401|cookies?|auth|authentication|login|unauthorized)\b", text):
         return "expired_cookie"
-    if type(error).__name__ == "NoAccountError":
-        return "burner_unavailable"
     return None

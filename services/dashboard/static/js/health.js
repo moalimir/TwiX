@@ -38,7 +38,7 @@ async function pollJobs() {
 
 async function renderHealth(el) {
   const run = h("button", { class: "btn btn-small btn-primary" }, "Run checks");
-  const box = h("div", {}, h("div", { class: "empty" }, "Probes contact 9Router, Ollama and the burner pool. Run them on demand."));
+  const box = h("div", {}, h("div", { class: "empty" }, "Probes contact 9Router and Ollama and read each burner's last sign-in check. Run them on demand."));
   const title = h("span", { class: "subtle" });
   run.addEventListener("click", async () => {
     run.disabled = true;

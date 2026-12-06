@@ -1,10 +1,8 @@
 """Read-only health probes shared by the Telegram bot and the desktop dashboard."""
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import os
-import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -12,9 +10,9 @@ from services.common.config import ROOT, browser_cdp_url, browser_engine, extens
 from services.common.db import audit_healthy
 from services.intelligence import llm, response
 from services.operator.executor import BUILTIN_PATHS, write_path
+from services.worker import reader
 
 PROBE_TIMEOUT = 5
-ACCOUNTS_DB = ROOT / "data" / "accounts.db"
 
 
 def _get(url: str, headers: dict | None = None) -> dict:
@@ -74,18 +72,8 @@ def _ollama_probe(name: str, model: str | None, ollama_models=_ollama_models) ->
 
 
 def burner_handles(path: Path | None = None) -> set[str]:
-    """Lower-case discovery burner usernames, read-only; empty when unavailable."""
-    path = path or ACCOUNTS_DB
-    if not path.is_file():
-        return set()
-    try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
-        try:
-            return {str(u).lower() for (u,) in con.execute("SELECT username FROM accounts")}
-        finally:
-            con.close()
-    except sqlite3.Error:
-        return set()
+    """Lower-case discovery burner handles: one Chrome profile folder each."""
+    return {name.lower() for name in reader.burners(path or reader.PROFILES)}
 
 
 def identity_overlap(cfg: dict, handles: set[str] | None = None) -> str | None:
@@ -134,19 +122,18 @@ def _loopback_ok(cfg: dict) -> bool:
         return False
 
 
-def _burner_probe() -> dict:
-    try:
-        from twscrape import API
-
-        async def info():
-            return await API(str(ACCOUNTS_DB)).pool.accounts_info()
-
-        accounts = asyncio.run(info())
-        active = sum(1 for a in accounts if a["active"] and a["logged_in"])
-        ok, detail = active > 0, f"{active} of {len(accounts)} discovery sessions active"
-    except Exception as exc:
-        ok, detail = False, f"Discovery sessions unavailable ({type(exc).__name__})"
-    return {"name": "Discovery burners", "ok": ok, "detail": detail}
+def _burner_probe(path: Path | None = None) -> dict:
+    """Signed-in burners as of their last use or check; opens no browser."""
+    path = path or reader.PROFILES
+    names = reader.burners(path)
+    statuses = {name: reader.read_status(path / name).get("status") for name in names}
+    active = sum(1 for status in statuses.values() if status == "ok")
+    detail = f"{active} of {len(names)} discovery burners signed in"
+    if problems := [f"{name}: {status}" for name, status in statuses.items() if status not in (None, "ok")]:
+        detail += " (" + "; ".join(problems)[:200] + ")"
+    if not names:
+        detail = "No discovery burner: Health → Sign in a discovery burner"
+    return {"name": "Discovery burners", "ok": active > 0, "detail": detail}
 
 
 def _age(stamp: str | None, now: datetime) -> str:

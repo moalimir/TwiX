@@ -171,6 +171,15 @@ def test_humanized_click() -> None:
     assert plain.clicked and len(clicks) == 1
 
 
+def test_focus_emulation() -> None:
+    sent = []
+    page = type("Page", (), {"tab": type("Tab", (), {"execute_command": lambda self, c: sent.append(c)})()})()
+    assert browser_adapter.focus(page, "pydoll") is page
+    assert sent == [{"method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": True}}]
+    assert browser_adapter.focus(object(), "cloakbrowser")  # Playwright already does it; no tab touched
+    assert len(sent) == 1
+
+
 def test_keep_open() -> None:
     impl = lambda: type("Impl", (), {})()
     existing, ours = impl(), impl()
@@ -253,6 +262,7 @@ if __name__ == "__main__":
     test_browser_adapter_helpers()
     test_humanized_click()
     test_keep_open()
+    test_focus_emulation()
     for test in (test_scheduler_pauses_on_refused_write, test_extension_relay, test_browser_engine_settings,
                  test_browser_service_helpers):
         with tempfile.TemporaryDirectory() as d:

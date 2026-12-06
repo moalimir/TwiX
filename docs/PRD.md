@@ -30,7 +30,7 @@ Growing a credible X account in any chosen domain rewards early, substantive eng
 
 - Not a mass-engagement or follow-churn tool.
 - Private-message assistance is draft-only. Automated DMs, inbox polling, and unsolicited outreach are out of scope.
-- The local drafting and review workflow needs no paid X API tier. Automated public publishing requires a supported X API path and a separate release decision.
+- TwiX uses no official X API. Live publishing runs through the browser path as the primary account (Pydoll by default), after a live check of each path.
 - No multi-account management.
 - No guarantee of follower growth targets — the product optimizes *quality and safety of engagement*, not vanity metrics.
 
@@ -84,7 +84,7 @@ Single operator, technically capable, running the system on their own hardware a
 ### 5.5 Execution (FR-E)
 - **FR-E1** A deterministic scheduler is the sole component authorized to invoke the configured live adapter. The harness supplies proposals only.
 - **FR-E2** On each jittered tick the scheduler: checks `system_state` (exit if PAUSED); expires overdue `PENDING_REVIEW` items; promotes eligible Tier 2 items past `auto_release_at`; skips items whose `scheduled_for` is in the future; verifies rolling 24h caps from `execution_ledger`; pops **at most one** ready action; executes it live, or in dry-run logs the intended action to `audit_log` without a browser write; enforces a randomized 3–12 min cooldown.
-- **FR-E3** The live rollout requires a supported X API adapter that verifies the publishing identity and keeps it separate from discovery. Manual sending in X remains available. The current implementation includes a browser adapter (the configured default) with two engines — Pydoll on installed Chrome (default) and CloakBrowser for servers — and a Chrome extension adapter. Both have offline coverage only. The supported-API release criterion remains open.
+- **FR-E3** Live writes run through the browser adapter as the primary account, with two engines — Pydoll on installed Chrome (default) and CloakBrowser for servers — or through the Chrome extension on a desktop. TwiX uses no official X API. The adapter confirms the signed-in handle before every action and keeps the publishing identity separate from discovery. Manual sending in X remains available. Both paths have offline coverage; each goes live after the live check in the [implementation plan](IMPLEMENTATION_PLAN.md#rollout-implementation--live-check--finalization).
 - **FR-E4** Every executed write appends an immutable row to `execution_ledger` with the resulting tweet ID.
 - **FR-E5** Caps are enforced from the ledger (source of truth), never from an in-process counter.
 - **FR-E6 — Triggered warm-up.** Do not queue a follow on a fixed timer. Require a prior warm-up interaction (reply or like) AND a positive response from the target (they liked or replied); only then queue the follow.
@@ -146,7 +146,6 @@ test cases, and release criteria.
 ## 10. Open questions
 
 - Which provider can enforce the required isolation and reliably return bounded JSON for difficult replies?
-- Which public action types can use an approved X API path, and which should stay manual?
 - Critic model choice: local (Ollama) for cost/privacy vs. hosted (OpenRouter) for judgment quality.
 - Few-shot corpus size and refresh cadence for the operator's voice.
 - Re-evaluate the vendored scorer against operator ratings before giving it more weight in selection.

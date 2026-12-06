@@ -49,7 +49,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 ### Out of scope
 - High-volume posting, mass following/unfollowing, or follow-churn tactics.
 - Automated DMs, inbox polling, bulk engagement, and X website scripting by the harness.
-- A paid X API dependency for drafting and manual review.
+- Any official X API dependency, for drafting, review, or publishing.
 - Multi-account operation (one primary account per deployment).
 - Cloud hosting of the pipeline itself.
 
@@ -57,8 +57,8 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
-| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Pydoll (default, desktop) or CloakBrowser (servers), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. The PRD defines a separate supported-API release milestone. |
+| Discovery / read | Pydoll on installed Chrome, twscrape parsers | Each burner reads in its own Chrome profile: TwiX opens the List, search, post, and profile pages and keeps the GraphQL data they load. One short browser session per cycle. |
+| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Pydoll (default, desktop) or CloakBrowser (servers), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. Each path goes live after its live check. TwiX uses no official X API. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
 | Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
 | Control plane | Telegram bot + local dashboard | Phone-friendly draft cards with inline controls and operational commands; a loopback desktop console for review, control, reports, and health. |
@@ -84,7 +84,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 
 ## 8. Discovery and publishing risks
 
-The worker and auditor use twscrape to make authenticated reads from X.
+The worker and auditor make authenticated reads from X in burner browser profiles.
 Separate credentials keep the primary publishing session out of discovery.
 X can still restrict or suspend accounts, and TwiX has no measured ban rate.
 The same risk applies to browser automation. X generally requires written

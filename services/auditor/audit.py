@@ -1,7 +1,7 @@
 """Auditor core: outcome sampling, visibility + reach checks, non-execution breakers.
 
 Pure helpers (visibility_ok, reach_decayed, due_for_sampling, the breaker metrics)
-are deterministic and tested. twscrape is imported lazily inside the async fetchers.
+are deterministic and tested. The async fetchers read through an injected burner reader.
 """
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def evaluate_breakers(con: sqlite3.Connection, cfg: dict, now: datetime | None =
     return None
 
 
-# ---- twscrape-backed async checks (read-only, burner) ----------------------
+# ---- async checks through the burner reader (read-only) --------------------
 
 async def fetch_metrics(api, tweet_id: str) -> dict:
     tweet = await api.tweet_details(int(tweet_id))

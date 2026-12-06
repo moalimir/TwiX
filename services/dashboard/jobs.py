@@ -24,6 +24,9 @@ COMMANDS = {
     # The browser write path's own Chrome profile: sign in by hand once, then check it any time.
     "browser_login": ("Sign in the primary (TwiX browser)", ["scripts/browser_adapter.py", "login"]),
     "browser_check": ("Check the primary (TwiX browser)", ["scripts/browser_adapter.py", "check"]),
+    # Discovery burners each get their own Chrome profile: sign one in by hand, then check them all.
+    "burner_login": ("Sign in a discovery burner", ["-m", "services.worker.reader", "login"]),
+    "burner_check": ("Check the discovery burners", ["-m", "services.worker.reader", "check"]),
 }
 PASS_LOCKS = {"discovery": DISCOVERY_LOCK, "discovery_only": DISCOVERY_LOCK, "audit": AUDIT_LOCK}
 _lock = threading.Lock()

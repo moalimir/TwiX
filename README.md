@@ -192,26 +192,30 @@ after changing it.
 
 ### Phase 1 discovery setup
 
-**Account risk.** TwiX uses twscrape for read-only discovery. It runs locally
-without a paid X API subscription, but each lookup still reaches X through a
-signed-in discovery account. Dry-run applies to writes. It does not turn off
+**Account risk.** Read-only discovery runs in each burner account's own Chrome
+profile, driven by Pydoll: TwiX opens the pages a reader would open and keeps
+the data those pages load. Each lookup still reaches X through a signed-in
+discovery account. Dry-run applies to writes. It does not turn off
 discovery or auditor reads. TwiX has no measured suspension rate, and the
 72-hour soak below tests availability only.
 
 X generally requires express written permission for scraping, subject to
 applicable law. Its automation rules also warn that scripting the website can
-lead to permanent suspension. Moving discovery into a browser would still
-send automated requests to X. [X Terms of Service](https://x.com/en/tos) ·
+lead to permanent suspension. Browser-based discovery still sends automated
+requests to X. [X Terms of Service](https://x.com/en/tos) ·
 [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
 For drafting without automated X access, leave the worker and auditor stopped,
 keep execution in dry-run, and supply a public source URL and excerpt through
 Compose or `/draft_public`. Review the draft and publish manually.
 
-Run `add_account.py --prompt` in Terminal and enter the discovery account
-username, then the `auth_token` and `ct0` values at separate hidden prompts. The helper stores the
-discovery session in the gitignored `data/accounts.db`. The browser adapter
-uses a separate primary profile, by default in the gitignored `data/browser-profile/`.
+Sign in each discovery burner once: dashboard **Health → Run now → Sign in a
+discovery burner**, or the command below. A visible Chrome window opens; sign
+in as the burner (never the primary). TwiX names the profile after the account
+in the gitignored `data/burner-profiles/`. Use a phone-verified burner: X refuses
+search to accounts without one. **Check the discovery burners** confirms each
+profile is still signed in. The browser write path uses a separate primary profile,
+by default in the gitignored `data/browser-profile/`.
 Configure your private List ID, narrow search terms,
 the primary account's public handle, and the early-traction threshold in
 `config/settings.yaml`. `discovery.min_velocity` defaults to 0.1 weighted
@@ -224,7 +228,7 @@ Reply targeting waits for a successful lookup. `init_db.py` self-checks the
 schema, upgrades older databases, and is safe to re-run.
 
 ```bash
-python scripts/add_account.py --prompt
+python -m services.worker.reader login
 python -m services.worker.main --discovery-only --once
 ```
 
@@ -488,4 +492,4 @@ ledger evidence, active plans and the highest plan ID are retained. Run
   with a separate `execution.browser.media_upload_verified` setting, off by default.
 
   Both paths depend on X's web interface and await live verification. Read-only
-  discovery uses the separate twscrape account pool. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+  discovery uses separate burner accounts, each in its own Chrome profile. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)

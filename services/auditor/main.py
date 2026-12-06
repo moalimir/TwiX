@@ -19,7 +19,7 @@ from services.common.db import connect
 from services.common.locks import AUDIT_LOCK, file_lock
 from services.common.transport import failure_reason
 from services.operator import assistant, scheduler
-from services.worker.ingest import make_api
+from services.worker import reader
 
 log = logging.getLogger("twix.auditor")
 
@@ -58,15 +58,20 @@ async def run_pass(api, con, cfg, now: datetime, persona_path=learn.PERSONA_LEAR
 async def run_once(cfg: dict) -> None:
     con = connect()
     try:
+        now, opened = datetime.now(timezone.utc), False
         try:
-            api = make_api()
+            async with reader.open_reader(cfg) as api:  # one burner browser per pass, closed after
+                opened = True
+                await run_pass(api, con, cfg, now)
+        except reader.BurnersBusy:
+            log.info("Skipping audit reads: every discovery burner is busy")
         except Exception as exc:
+            if opened:
+                raise
             with con:
                 audit.record_audit(con, "audit_health", "failed", datetime.now(timezone.utc))
             _maybe_trip(con, failure_reason(exc) or "burner_unavailable")
             return
-        now = datetime.now(timezone.utc)
-        await run_pass(api, con, cfg, now)
         assistant.recover(con, datetime.now(timezone.utc))
         history.prune(con, cfg.get("audit", {}).get("history_days"), now)
     except Exception as exc:
