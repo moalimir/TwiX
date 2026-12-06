@@ -36,7 +36,8 @@ log = logging.getLogger("twix.worker.reader")
 
 PROFILES = ROOT / "data" / "burner-profiles"
 LOCK_FILE, USED_FILE, STATUS_FILE = ".twix-lock", ".twix-used", ".twix-status"
-GRAPHQL = re.compile(r"/i/api/graphql/[^/?]+/(\w+)")
+# the classic layout calls x.com/i/api/graphql; X's newer layout calls api.x.com/graphql
+GRAPHQL = re.compile(r"https://(?:x\.com/i/api|api\.x\.com)/graphql/[^/?]+/(\w+)")
 HANDLE = re.compile(r"^\w{1,15}$")
 LOGIN_PATHS = ("/i/flow/login", "/login")
 X = "https://x.com"
@@ -72,13 +73,27 @@ async def _human_pause(low: float, high: float) -> None:
     await asyncio.sleep(random.uniform(low, high))
 
 
+STEP_MS = 30_000  # Pydoll fails any single browser call after 60 s, so long waits poll in steps
+
+
 async def signed_in_handle(page, wait_ms: int = 15_000) -> str | None:
     account = page.locator(SEL["account"]).first
-    try:
-        await account.wait_for(state="visible", timeout=wait_ms)
-    except Exception:
-        return None
+    deadline = time.monotonic() + wait_ms / 1000
+    while True:
+        left = int((deadline - time.monotonic()) * 1000)
+        try:
+            step = max(1, min(left, STEP_MS))
+            # a wait started before a full page load can hang past its own timeout
+            await asyncio.wait_for(account.wait_for(state="visible", timeout=step), step / 1000 + 5)
+            break
+        except Exception:
+            if left <= STEP_MS:
+                return None
+            await asyncio.sleep(1)  # the sign-in flow reloads the page, and a wait on a reloading page fails fast
     match = re.search(r"@(\w{1,15})", await account.inner_text())
+    link = page.locator(SEL["profile_link"]).first
+    if not match and await link.count():  # a narrow window collapses the sidebar and hides the handle text
+        match = re.fullmatch(r"/(\w{1,15})", await link.get_attribute("href") or "")
     return match[1] if match else None
 
 
@@ -147,6 +162,10 @@ class BrowserReader:
                            "sign it out (identity isolation)")
         if handle.lower() != expected.lower():
             raise ReadError(f"wrong account: burner profile {expected} is signed in as @{handle}")
+        if not await self.page.locator(SEL["classic_layout"]).count():
+            # that layout loads timelines from api.x.com/1.1/flow/timeline.json, which the parsers do not read
+            raise ReadError(f"newer X layout: burner @{handle} gets X's newer page layout, which discovery "
+                            "cannot read yet; use a burner on the classic layout")
         return handle
 
     async def check_page(self) -> None:
@@ -171,7 +190,7 @@ class BrowserReader:
         got, items, ids = [], [], set()
 
         def keep(response) -> None:
-            match = GRAPHQL.search(response.url)
+            match = GRAPHQL.match(response.url)
             if match and match[1] in ops:
                 got.append(response)
 
@@ -356,7 +375,7 @@ async def login(cfg: dict, handle: str | None = None, *, profiles: Path = PROFIL
         if not _lock(stack, profile):
             raise SystemExit(f"burner profile {profile.name} is busy")
         page = await launch(stack, profile, show=True)
-        await page.goto(SPEC["urls"]["login"], wait_until="domcontentloaded", timeout=PAGE_MS)
+        await page.goto(SPEC["urls"]["home"], wait_until="domcontentloaded", timeout=PAGE_MS)  # see browser_adapter.url_for
         got = await signed_in_handle(page, wait_ms=600_000)  # the operator signs in by hand
     if got is None:
         raise SystemExit(f"no sign-in within 10 minutes (profile kept at {profile})")

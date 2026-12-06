@@ -20,3 +20,5 @@ data/dashboard_token
 config/settings.local.yaml
 data/browser-profile/
 data/browser.lock
+data/backups/
+data/captures/

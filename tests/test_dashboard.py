@@ -252,6 +252,40 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
     assert editable.clean("candidates.follower_band", [10, 20]) == [10, 20]
 
 
+def test_setup_checklist_and_primary_handle(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    init_db.init(db)
+    local = tmp_path / "settings.local.yaml"
+    chat = {"name": "Chat", "ok": True, "detail": "9Router answers"}
+    burners = {"name": "Discovery burners", "ok": False, "detail": "No discovery burner"}
+    with (patch.object(config, "LOCAL_PATH", local), patch.object(health, "_chat_probe", lambda cfg: chat),
+          patch.object(health, "_burner_probe", lambda: burners), patch.object(health, "burner_handles", lambda: {"reader1"})):
+        config.settings.cache_clear()
+        server, port = _serve(db)
+        try:
+            status, steps = _call(port, "/api/setup")
+            assert status == 200 and [s["title"] for s in steps][:3] == [
+                "Connect the model gateway", "Sign in the primary account", "Sign in a discovery burner"]
+            done = {s["title"]: s["ok"] for s in steps}
+            assert done["Connect the model gateway"] and done["Choose what to discover"]  # repo search terms
+            assert done["Sign in the primary account"] is False and done["Run a dry-run discovery"] is False
+            assert steps[1]["jobs"] == ["browser_login", "browser_check"] and steps[-1]["commands"]
+
+            # a sign-in job's JSON result saves the handle once; a burner never becomes the primary
+            output = ["DevTools listening", '{"ok": true, "username": "reader1"}']
+            jobs.remember_primary(output)
+            assert "discovery burner" in output[-1] and not config.local_overrides()
+            output = ["noise {", '{"ok": true, "username": "Main_1"}']
+            jobs.remember_primary(output)
+            assert config.local_overrides()["discovery"]["primary_handle"] == "Main_1"
+            jobs.remember_primary(['{"ok": true, "username": "other"}'])  # already set: kept
+            assert config.settings()["discovery"]["primary_handle"] == "Main_1"
+            assert _call(port, "/api/setup")[1][1]["ok"] is True
+        finally:
+            server.shutdown()
+            config.settings.cache_clear()
+
+
 def test_token_persists_privately(tmp_path: Path) -> None:
     path = tmp_path / "token"
     first = dashboard.load_token(path)
@@ -280,7 +314,8 @@ def test_service_start_keeps_token_out_of_logs(tmp_path: Path) -> None:
 
 if __name__ == "__main__":
     for test in (test_guards_and_review_flow, test_media_upload_and_preview, test_reports_and_health,
-                 test_settings_runs_and_private_tools, test_token_persists_privately,
+                 test_settings_runs_and_private_tools, test_setup_checklist_and_primary_handle,
+                 test_token_persists_privately,
                  test_service_start_keeps_token_out_of_logs):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))

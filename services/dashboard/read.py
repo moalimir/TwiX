@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -294,3 +295,43 @@ def reports(con, cfg: dict, now: datetime, days: int = 14) -> dict:
         "followers": _rows(con, "SELECT sampled_at, follower_count FROM follower_snapshots "
                                 "ORDER BY sampled_at DESC LIMIT 90")[::-1],
     }
+
+
+SERVICES = ["python -m services.worker.main", "python -m services.auditor.main --loop",
+            "python -m services.operator.main", "python deploy/launchd/render.py ~/Library/LaunchAgents"]
+
+
+def setup(con, cfg: dict, now: datetime) -> list[dict]:
+    """The first-run checklist in order; `jobs` name the dashboard jobs that do a step. Opens no browser."""
+    discovery = cfg.get("discovery", {})
+    primary = (discovery.get("primary_handle") or "").strip("@ ")
+    terms, list_id = discovery.get("search_terms") or [], discovery.get("list_id")
+    telegram = bool(os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"))
+    chat, burners = health._chat_probe(cfg), health._burner_probe()
+    ingest = con.execute("SELECT MAX(ingested_at) FROM discovered_posts").fetchone()[0]
+    return [
+        {"title": "Connect the model gateway", "ok": chat["ok"], "detail": chat["detail"],
+         "hint": "Scoring and drafting call the LLM set in Settings → Models (9Router by default). "
+                 "Start it, then check again.", "settings": "Models"},
+        {"title": "Sign in the primary account", "ok": bool(primary),
+         "detail": f"@{primary}" if primary else "Not signed in",
+         "hint": "Opens a TwiX Chrome window. Sign in to the account TwiX posts as; its handle is saved "
+                 "when the window closes. Check it any time.", "jobs": ["browser_login", "browser_check"]},
+        {"title": "Sign in a discovery burner", "ok": burners["ok"], "detail": burners["detail"],
+         "hint": "A separate, phone-verified account that only reads, never the primary. Discovery reads "
+                 "X's classic page layout only, so use a burner X still shows that layout.",
+         "jobs": ["burner_login", "burner_check"]},
+        {"title": "Choose what to discover", "ok": bool(terms or list_id),
+         "detail": f"{len(terms)} search term{'' if len(terms) == 1 else 's'}" + (" and a list" if list_id else ""),
+         "hint": "Search terms and an optional private X List, in Settings → Discovery.", "settings": "Discovery"},
+        {"title": "Connect Telegram", "ok": True if telegram else None, "optional": True,
+         "detail": "Configured" if telegram else "Not set: the dashboard works without it",
+         "hint": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env for review cards on your phone."},
+        {"title": "Run a dry-run discovery", "ok": ingest is not None,
+         "detail": f"Last discovery {health._age(ingest, now)}",
+         "hint": "Reads through a burner and drafts replies for Review. Nothing is posted.", "jobs": ["discovery"]},
+        {"title": "Start the services", "ok": None, "detail": health.live_probe(cfg, telegram)["detail"],
+         "hint": "Run these from the project folder, or install them as login items with the last one. "
+                 "Only the operator posts, and live writes stay off until you set execution.dry_run to false.",
+         "commands": SERVICES},
+    ]

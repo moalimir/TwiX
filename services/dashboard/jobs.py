@@ -7,13 +7,16 @@ worker and auditor have no write path to X.
 from __future__ import annotations
 
 import atexit
+import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from collections import deque
 from datetime import datetime, timezone
 
+from services.common import config
 from services.common.config import ROOT
 from services.common.locks import AUDIT_LOCK, DISCOVERY_LOCK, file_lock
 
@@ -41,7 +44,30 @@ def _pump(job: dict, proc: subprocess.Popen) -> None:
     for line in proc.stdout:
         job["output"].append(line.rstrip()[:400])
     job["exit_code"] = proc.wait()
+    if job["name"] == "browser_login" and job["exit_code"] == 0:
+        remember_primary(job["output"])
     job["finished_at"] = _now()
+
+
+def remember_primary(output) -> None:
+    """Save the handle a primary sign-in reports, unless one is set or it is a burner."""
+    handles = []
+    for line in output:
+        try:
+            handles.append(json.loads(line).get("username"))
+        except (ValueError, AttributeError):  # log lines and non-object JSON
+            pass
+    handle = next((h for h in reversed(handles) if isinstance(h, str) and re.fullmatch(r"\w{1,15}", h)), None)
+    if handle is None or (config.settings().get("discovery", {}).get("primary_handle") or "").strip("@ "):
+        return
+    from services.operator.health import burner_handles  # lazy: health imports the browser reader
+    if handle.lower() in burner_handles():
+        output.append(f"Not saved: @{handle} is a discovery burner, so it cannot be the primary")
+        return
+    data = config.local_overrides()
+    data.setdefault("discovery", {})["primary_handle"] = handle
+    config.save_overrides(data)
+    output.append(f"Saved @{handle} as discovery.primary_handle")
 
 
 def start(name: str) -> dict:

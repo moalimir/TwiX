@@ -78,6 +78,8 @@ def route(con, server, method: str, url: str, body: dict):
             return actions.settings_view()
         if path == "/api/jobs":
             return jobs.all_status()
+        if path == "/api/setup":  # fresh settings: a sign-in job may have saved the primary handle
+            return read.setup(con, settings(), now)
         if path == "/api/assistant":
             return {"enabled": cfg.get("assistant", {}).get("enabled") is True, "plans": assistant.recent(con)}
     elif method == "POST":

@@ -5,9 +5,9 @@ function jobCard(j) {
   const kind = j.running ? "accent" : j.exit_code === 0 ? "ok" : j.exit_code == null ? "" : "bad";
   const label = j.running ? "Running" : j.exit_code == null ? "Idle" : j.exit_code === 0 ? "Done" : `Exit ${j.exit_code}`;
   const run = h("button", { class: "btn btn-small btn-primary", disabled: j.running }, "Run");
-  run.addEventListener("click", async () => { await act(`/api/jobs/${j.name}`, {}); pollJobs(); });
+  run.addEventListener("click", async () => { await act(`/api/jobs/${j.name}`, {}); refreshJobs(); });
   const stop = h("button", { class: "btn btn-small", disabled: !j.running }, "Stop");
-  stop.addEventListener("click", async () => { await act(`/api/jobs/${j.name}/stop`, {}); pollJobs(); });
+  stop.addEventListener("click", async () => { await act(`/api/jobs/${j.name}/stop`, {}); refreshJobs(); });
   const last = j.output.at(-1);
   const log = h("details", { open: state.openLogs.has(j.name) },
     h("summary", {}, `Output (${j.output.length} line${j.output.length === 1 ? "" : "s"})`),
@@ -20,6 +20,9 @@ function jobCard(j) {
     last ? h("div", { class: "job-last", title: last }, last) : null,
     j.output.length ? log : null);
 }
+
+// Job cards show in Health and in Setup; each view polls its own way.
+const refreshJobs = () => (state.view === "setup" ? pollSetupJobs() : pollJobs());
 
 let jobTimer = null;
 async function pollJobs() {
@@ -65,7 +68,7 @@ async function renderHealth(el) {
     h("div", { class: "card" }, h("div", { class: "card-title" }, h("span", {}, "Health probes"), h("span", { class: "row-end" }, title, run)), box),
     copy,
     h("div", { class: "card" }, h("div", { class: "card-title" }, "Run now"),
-      h("div", { class: "hint" }, "Run discovery, audit, or sign in and check the dedicated TwiX browser profile."),
+      h("div", { class: "hint" }, "Run discovery or an audit, or sign in and check the browser profiles: the primary (writes) and each discovery burner (reads)."),
       h("div", { id: "jobs", class: "jobs" }, h("div", { class: "empty" }, "Loading…"))));
   pollJobs();
 }

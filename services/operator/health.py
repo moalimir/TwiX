@@ -132,7 +132,7 @@ def _burner_probe(path: Path | None = None) -> dict:
     if problems := [f"{name}: {status}" for name, status in statuses.items() if status not in (None, "ok")]:
         detail += " (" + "; ".join(problems)[:200] + ")"
     if not names:
-        detail = "No discovery burner: Health → Sign in a discovery burner"
+        detail = "No discovery burner: Setup → Sign in a discovery burner"
     return {"name": "Discovery burners", "ok": active > 0, "detail": detail}
 
 

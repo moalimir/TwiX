@@ -23,8 +23,11 @@ export async function runJob(job, spec) {
   const account = await find(S.account);
   if (challenged()) return stop('challenge shown by X', true);
   if (!account) return stop('login required: this Chrome profile is signed out', true);
-  const handle = (account.innerText.match(/@(\w{1,15})/) || [])[1] || '';
+  // a narrow window collapses the sidebar and hides the handle text; the profile link still has it
+  const link = document.querySelector(S.profile_link)?.getAttribute('href') || '';
+  const handle = (account.innerText.match(/@(\w{1,15})/) || link.match(/^\/(\w{1,15})$/) || [])[1] || '';
   if (!job.handle || handle.toLowerCase() !== job.handle.toLowerCase()) return stop(`wrong account: signed in as @${handle}`, true);
+  if (!document.querySelector(S.classic_layout)) return stop('X served its newer page layout to this account; TwiX writes only on the classic layout so far', true);
   await jitter(1200, 3000);
 
   const send = async () => {

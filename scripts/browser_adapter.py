@@ -91,7 +91,7 @@ def url_for(job: dict) -> str:
         return urls["user"].format(user_id=job["user_id"])
     if action in TWEET_TARGET:
         return urls["status"].format(tweet_id=job["tweet_id"])
-    return urls["login" if action == "login" else "home"]
+    return urls["home"]  # signed out, home shows X's sign-in form; signed in, the account hook at once
 
 
 def created_id(payload) -> str | None:
@@ -114,13 +114,25 @@ def pause(low: float = 0.7, high: float = 2.2) -> None:
 
 # ---- browser steps ------------------------------------------------------------
 
+STEP_MS = 30_000  # Pydoll fails any single browser call after 60 s, so long waits poll in steps
+
+
 def signed_in_handle(page, wait_ms: int = 15_000) -> str | None:
     account = page.locator(SEL["account"]).first
-    try:
-        account.wait_for(state="visible", timeout=wait_ms)
-    except Exception:
-        return None
+    deadline = time.monotonic() + wait_ms / 1000
+    while True:
+        left = int((deadline - time.monotonic()) * 1000)
+        try:
+            account.wait_for(state="visible", timeout=max(1, min(left, STEP_MS)))
+            break
+        except Exception:
+            if left <= STEP_MS:
+                return None
+            time.sleep(1)  # the sign-in flow reloads the page, and a wait on a reloading page fails fast
     match = re.search(r"@(\w{1,15})", account.inner_text())
+    link = page.locator(SEL["profile_link"]).first
+    if not match and link.count():  # a narrow window collapses the sidebar and hides the handle text
+        match = re.fullmatch(r"/(\w{1,15})", link.get_attribute("href") or "")
     return match[1] if match else None
 
 
@@ -135,6 +147,8 @@ def guard(page, expected: str | None) -> str:
         raise Stop(PAUSE, "login required: the TwiX browser profile is signed out")
     if expected and handle.lower() != expected.lower():
         raise Stop(PAUSE, f"wrong account: signed in as @{handle}, not @{expected}")
+    if not page.locator(SEL["classic_layout"]).count():
+        raise Stop(PAUSE, "X served its newer page layout to this account; TwiX writes only on the classic layout so far")
     return handle
 
 

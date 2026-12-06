@@ -69,6 +69,8 @@ class Locator:
         return f"Burner\n@{self.page.handle}"
 
     async def count(self):
+        if self.selector == reader.SEL["classic_layout"]:
+            return int(bool(self.page.handle) and not self.page.newer)
         return int("iframe" in self.selector and self.page.captcha)
 
 
@@ -77,6 +79,7 @@ class Page:
 
     def __init__(self, routes=None, handle: str | None = "alice", redirect: str | None = None):
         self.routes, self.handle, self.redirect, self.captcha = routes or {}, handle, redirect, False
+        self.newer = False  # X's newer page layout
         self.url, self.visits, self.listeners, self.batches = "about:blank", [], [], []
         self.mouse = SimpleNamespace(wheel=self._wheel)
 
@@ -185,7 +188,9 @@ def _launcher(handles: dict, opened: list):
     async def launch(stack, profile, *, show):
         opened.append((profile.name, show))
         stack.callback(lambda: opened.append((profile.name, "closed")))
-        return Page(handle=handles.get(profile.name), redirect=handles.get("_redirect"))
+        page = Page(handle=handles.get(profile.name), redirect=handles.get("_redirect"))
+        page.newer = profile.name in handles.get("_newer", ())
+        return page
     return launch
 
 
@@ -210,6 +215,11 @@ def test_open_reader_rotation_and_identity(tmp_path: Path) -> None:
     assert "wrong account" in reader.read_status(profiles / "carol")["status"]
     assert reader.read_status(profiles / "alice")["status"] == "ok"
     assert reader.burners(profiles)[-1] == "alice"
+
+    # bob gets X's newer layout, which discovery cannot parse: skipped with that reason, carol is used
+    opened = asyncio.run(use({"bob": "bob", "carol": "carol", "_newer": ("bob",)}))
+    assert opened[:3] == [("bob", False), ("bob", "closed"), ("carol", False)]
+    assert reader.read_status(profiles / "bob")["status"].startswith("newer X layout")
 
     for handles, kind, reason in (({}, reader.NoBurner, "burner_unavailable"),
                                   ({"bob": "bob", "_redirect": "https://x.com/account/access"},
@@ -275,6 +285,58 @@ def test_login_check_and_health(tmp_path: Path) -> None:
     assert health.identity_overlap(cfg, health.burner_handles(profiles)) is None
 
 
+def test_sign_in_wait_polls_past_one_call_limit() -> None:
+    calls = []
+
+    class Slow:
+        first = property(lambda self: self)
+
+        async def wait_for(self, state, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:  # what Pydoll raises when one call passes 60 s
+                raise RuntimeError("Command timeout: method=RuntimeMethod.CALL_FUNCTION_ON, timeout=60s")
+            if len(calls) == 2:  # a wait left on a replaced page never returns
+                await asyncio.sleep(3600)
+
+        async def inner_text(self):
+            return "Me\n@late_signer"
+
+    page = type("P", (), {"locator": lambda self, sel: Slow()})()
+    with patch.object(reader, "STEP_MS", 100):
+        assert asyncio.run(reader.signed_in_handle(page, wait_ms=600_000)) == "late_signer"
+    assert calls == [100, 100, 100]
+    assert asyncio.run(reader.signed_in_handle(Page(handle=None))) is None
+
+
+def test_handle_from_profile_link_when_sidebar_collapsed() -> None:
+    class Narrow:
+        first = property(lambda self: self)
+
+        def __init__(self, selector):
+            self.selector = selector
+
+        async def wait_for(self, state, timeout):
+            pass
+
+        async def inner_text(self):
+            return ""  # the collapsed account button shows only the avatar
+
+        async def count(self):
+            return 1
+
+        async def get_attribute(self, name):
+            return "/Boris_1" if "Profile_Link" in self.selector else None
+
+    page = type("P", (), {"locator": lambda self, sel: Narrow(sel)})()
+    assert asyncio.run(reader.signed_in_handle(page)) == "Boris_1"
+
+
+def test_graphql_hosts() -> None:
+    assert reader.GRAPHQL.match("https://x.com/i/api/graphql/abc/SearchTimeline?v=1")[1] == "SearchTimeline"
+    assert reader.GRAPHQL.match("https://api.x.com/graphql/SsDA/HomeTimeline")[1] == "HomeTimeline"  # newer layout
+    assert not reader.GRAPHQL.match("https://evil.example/x.com/i/api/graphql/abc/SearchTimeline")
+
+
 def _named(handle: str):
     async def launch(stack, profile, *, show):
         assert show  # sign-in always opens a visible window
@@ -311,6 +373,9 @@ if __name__ == "__main__":
     test_reads_scroll_filter_and_resolve_handles()
     test_refusals_map_to_breakers()
     test_worker_cycle_opens_burner_only_when_running()
+    test_sign_in_wait_polls_past_one_call_limit()
+    test_handle_from_profile_link_when_sidebar_collapsed()
+    test_graphql_hosts()
     for test in (test_open_reader_rotation_and_identity, test_login_check_and_health):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))

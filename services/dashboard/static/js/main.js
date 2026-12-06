@@ -2,13 +2,14 @@
 
 // ---- views (each render function lives in its own file) ----
 const VIEWS = {
+  setup: { title: "Setup", sub: "First run: sign in the accounts, choose what to discover, run a dry run, start the services", render: renderSetup },
   overview: { title: "Overview", sub: "Live state of discovery, review, dispatch and audits", render: renderOverview },
   ask: { title: "Ask", sub: "Describe what you want; the model proposes allow-listed commands you confirm", render: renderAsk },
   review: { title: "Review", sub: "Approve, edit, hold or drop drafts · keys J/K, A, E, H, D", render: renderReview },
   reports: { title: "Reports", sub: "Throughput, acceptance, quality, breakers, strategy and audience", render: renderReports },
   activity: { title: "Activity", sub: "Decisions, ledger, audits, discovery, outcomes and candidates", render: renderActivity },
   compose: { title: "Compose", sub: "Originals, media, drafts, engagement, warm-up responses, reconciliation", render: renderCompose },
-  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and primary browser checks", render: renderHealth },
+  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and browser profile checks", render: renderHealth },
   settings: { title: "Settings", sub: "Discovery, schedule, budgets, gate, models, content, learning and audits", render: renderSettings },
 };
 

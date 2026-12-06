@@ -180,6 +180,44 @@ def test_focus_emulation() -> None:
     assert len(sent) == 1
 
 
+def test_guard_layouts() -> None:
+    """Classic layout: handle from the account button. Newer layout: language-neutral icon hook,
+    handle from the profile link, and writes pause before any click."""
+    class Loc:
+        def __init__(self, found):
+            self.found = found
+        first = property(lambda self: self)
+
+        def wait_for(self, state, timeout):
+            if not self.found:
+                raise TimeoutError
+
+        def count(self):
+            return int(bool(self.found))
+
+        def inner_text(self):
+            return self.found.get("text", "")
+
+        def get_attribute(self, name):
+            return self.found.get("href")
+
+    def page(elements):
+        def locator(self, selector):
+            return Loc(next((v for k, v in elements.items() if k in selector), None))
+        return type("Page", (), {"url": "https://x.com/home", "locator": locator})()
+
+    classic = page({"SideNav_AccountSwitcher_Button": {"text": "Me\n@me"}})
+    assert browser_adapter.guard(classic, "me") == "me"
+    newer = page({"icon-person": {"text": "Profile", "href": "/me"}})
+    assert browser_adapter.signed_in_handle(newer) == "me"
+    for expected, reason in (("me", "newer page layout"), ("other", "wrong account")):
+        try:
+            browser_adapter.guard(newer, expected)
+            raise AssertionError("guard passed")
+        except browser_adapter.Stop as exc:
+            assert exc.code == browser_adapter.PAUSE and reason in str(exc), exc
+
+
 def test_keep_open() -> None:
     impl = lambda: type("Impl", (), {})()
     existing, ours = impl(), impl()
@@ -263,6 +301,7 @@ if __name__ == "__main__":
     test_humanized_click()
     test_keep_open()
     test_focus_emulation()
+    test_guard_layouts()
     for test in (test_scheduler_pauses_on_refused_write, test_extension_relay, test_browser_engine_settings,
                  test_browser_service_helpers):
         with tempfile.TemporaryDirectory() as d:
