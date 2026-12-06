@@ -22,3 +22,4 @@ data/browser-profile/
 data/browser.lock
 data/backups/
 data/captures/
+data/primary-status.json

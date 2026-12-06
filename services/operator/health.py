@@ -126,11 +126,15 @@ def _burner_probe(path: Path | None = None) -> dict:
     """Signed-in burners as of their last use or check; opens no browser."""
     path = path or reader.PROFILES
     names = reader.burners(path)
-    statuses = {name: reader.read_status(path / name).get("status") for name in names}
-    active = sum(1 for status in statuses.values() if status == "ok")
+    seen = {name: reader.read_status(path / name) for name in names}
+    active = sum(1 for status in seen.values() if status.get("status") == "ok")
     detail = f"{active} of {len(names)} discovery burners signed in"
-    if problems := [f"{name}: {status}" for name, status in statuses.items() if status not in (None, "ok")]:
-        detail += " (" + "; ".join(problems)[:200] + ")"
+    notes = [f"{name}: X's {status['app']}" + ("" if status.get("write_hooks") in (None, "ok")
+                                               else f", write hooks {status['write_hooks']}")
+             for name, status in seen.items() if status.get("status") == "ok" and status.get("app")]
+    notes += [f"{name}: {status['status']}" for name, status in seen.items() if status.get("status") not in (None, "ok")]
+    if notes:
+        detail += " (" + "; ".join(notes)[:240] + ")"
     if not names:
         detail = "No discovery burner: Setup → Sign in a discovery burner"
     return {"name": "Discovery burners", "ok": active > 0, "detail": detail}

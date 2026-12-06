@@ -122,6 +122,12 @@ phone-verified burner, run the read-only discovery soak, and confirm a
 signed-out burner is reported and the breaker holds. **Exit:** routine discovery
 and review run cleanly without any new code, and X's live page data parses.
 
+Status (December 6, 2026): a burner is signed in and gets X's new web app; all
+seven read types parse live on it (search, user, user posts, post, replies,
+followers, following). Lists are not yet checked on the new app. The primary
+still gets the classic layout; one live like on it was confirmed by X's response.
+The read-only soak is still to run.
+
 ### 1. 9Router gateway provider (the spine)
 
 Add the `gateway` provider to `llm.py` (`resolve_provider`, `local_seed_config`,
@@ -254,6 +260,12 @@ individually approved post by its new `tweet_id`.
   primary's own browser profile, human-paced input, low ledger caps, operator
   approval of every action, and breakers that fail closed.
   [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+- X's rebuilt web app reaches every signed-in account by the end of 2026. Reads
+  work on both apps. Write hooks for the new app were mapped read-only on a
+  burner, and every write is confirmed by X's own response, but no write has been
+  clicked on the new app. When the primary's check first reports the new web app,
+  run Stage B's first actions there again, one by one. Each check's write-hook
+  canary pauses TwiX if X moves the controls.
 - Quality is enforced by the gate plus operator review — invest there, not in
   volume. Original content (lane D) carries higher factual risk than replies; a
   wrong fact posted as the operator's own is costly, so grounding is mandatory.
@@ -278,8 +290,10 @@ auto-release off. Dry run stays on until stage B, step B1.4.
 
 ### Stage A — Implementation (offline, dry run on)
 
-1. **Finish phase 0.** Sign in a phone-verified burner (Health → Sign in a
-   discovery burner). Run the read-only discovery soak. Confirm each read type
+1. **Finish phase 0.** Sign in a phone-verified burner (Setup → Sign in a
+   discovery burner). Check the primary and the burners in Setup: each shows
+   which X app it gets and whether the write hooks still match. Run the
+   read-only discovery soak. Confirm each read type
    parses X's live data, a signed-out burner is reported, and the breaker holds.
    Record Chrome's memory while a signed-in session is open.
 2. **Finish the voice.** Replace the three temporary voice samples with reviewed

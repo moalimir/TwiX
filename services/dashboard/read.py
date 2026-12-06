@@ -10,6 +10,7 @@ from pathlib import Path
 
 from services.auditor import learn
 from services.common.db import audit_healthy
+from services.common.xpage import PRIMARY_STATUS
 from services.operator import health, media, queue_ops, review, scheduler, stats
 from services.operator.executor import live_enabled
 from services.operator.queue_ops import OPEN, UNRESOLVED, marks, parse_queue_time
@@ -301,6 +302,15 @@ SERVICES = ["python -m services.worker.main", "python -m services.auditor.main -
             "python -m services.operator.main", "python deploy/launchd/render.py ~/Library/LaunchAgents"]
 
 
+def _primary_check(handle: str) -> dict:
+    """The primary's last browser check (which X app, write-hook canary), if it was this handle."""
+    try:
+        seen = json.loads(PRIMARY_STATUS.read_text())
+    except (OSError, ValueError):
+        return {}
+    return seen if handle and str(seen.get("handle", "")).lower() == handle.lower() else {}
+
+
 def setup(con, cfg: dict, now: datetime) -> list[dict]:
     """The first-run checklist in order; `jobs` name the dashboard jobs that do a step. Opens no browser."""
     discovery = cfg.get("discovery", {})
@@ -309,12 +319,15 @@ def setup(con, cfg: dict, now: datetime) -> list[dict]:
     telegram = bool(os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"))
     chat, burners = health._chat_probe(cfg), health._burner_probe()
     ingest = con.execute("SELECT MAX(ingested_at) FROM discovered_posts").fetchone()[0]
+    seen = _primary_check(primary)
+    checked = (f" · X's {seen['app']}, write hooks {seen['write_hooks']} (checked {health._age(seen.get('at'), now)})"
+               if seen else "")
     return [
         {"title": "Connect the model gateway", "ok": chat["ok"], "detail": chat["detail"],
          "hint": "Scoring and drafting call the LLM set in Settings → Models (9Router by default). "
                  "Start it, then check again.", "settings": "Models"},
-        {"title": "Sign in the primary account", "ok": bool(primary),
-         "detail": f"@{primary}" if primary else "Not signed in",
+        {"title": "Sign in the primary account", "ok": bool(primary) and "missing" not in seen.get("write_hooks", ""),
+         "detail": f"@{primary}{checked}" if primary else "Not signed in",
          "hint": "Opens a TwiX Chrome window. Sign in to the account TwiX posts as; its handle is saved "
                  "when the window closes. Check it any time.", "jobs": ["browser_login", "browser_check"]},
         {"title": "Sign in a discovery burner", "ok": burners["ok"], "detail": burners["detail"],

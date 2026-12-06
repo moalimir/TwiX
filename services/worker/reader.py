@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from services.common.config import ROOT, settings
-from services.common.xpage import SEL, SPEC, challenged
+from services.common.xpage import CANARY, CANARY_JS, SEL, SPEC, app_name, challenged, hooks_note
 from services.worker.xshape import classic
 
 log = logging.getLogger("twix.worker.reader")
@@ -170,6 +170,15 @@ class BrowserReader:
             raise ReadError(f"wrong account: burner profile {expected} is signed in as @{handle}")
         self.newer = not await self.page.locator(SEL["classic_layout"]).count()
         return handle
+
+    async def write_hooks(self) -> list | None:
+        """The write-hook canary on this page of posts: read-only, as burners never write. It warns
+        early when X changes the controls the primary will need."""
+        try:
+            await asyncio.wait_for(self.page.locator("article").first.wait_for(state="visible", timeout=15_000), 20)
+        except Exception:
+            return None
+        return await self.page.evaluate(CANARY_JS, CANARY)
 
     async def check_page(self) -> None:
         path = urlsplit(self.page.url).path.rstrip("/")
@@ -318,9 +327,9 @@ def read_status(profile: Path) -> dict:
         return {}
 
 
-def _set_status(profile: Path, status: str) -> None:
+def _set_status(profile: Path, status: str, **extra: str) -> None:
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    (profile / STATUS_FILE).write_text(json.dumps({"status": status[:160], "at": stamp}))
+    (profile / STATUS_FILE).write_text(json.dumps({"status": status[:160], "at": stamp, **extra}))
 
 
 def _lock(stack: AsyncExitStack, profile: Path) -> bool:
@@ -386,7 +395,7 @@ async def open_reader(cfg: dict, *, profiles: Path = PROFILES, launch=_launch, b
                 await attempt.aclose()
                 raise
             (profile / USED_FILE).touch()
-            _set_status(profile, "ok")
+            _set_status(profile, "ok", app=app_name(not current.newer))
             async with attempt:
                 try:
                     yield current
@@ -433,7 +442,8 @@ async def login(cfg: dict, handle: str | None = None, *, profiles: Path = PROFIL
 
 
 async def check(cfg: dict, *, profiles: Path = PROFILES, launch=_launch) -> list[tuple[str, str]]:
-    """(handle, status) for each burner profile; opens each one off screen in turn."""
+    """(handle, status) for each burner profile; opens each one off screen in turn. A signed-in
+    burner's status also records which X app it gets and the write-hook canary."""
     results = []
     for name in burners(profiles):
         profile = profiles / name
@@ -442,11 +452,13 @@ async def check(cfg: dict, *, profiles: Path = PROFILES, launch=_launch) -> list
                 if not _lock(stack, profile):
                     results.append((name, "busy"))
                     continue
-                await BrowserReader(await launch(stack, profile, show=False)).verify(name, _primary(cfg))
+                current = BrowserReader(await launch(stack, profile, show=False))
+                await current.verify(name, _primary(cfg))
+                extra = {"app": app_name(not current.newer), "write_hooks": hooks_note(await current.write_hooks())}
             status = "ok"
         except (ReadError, NoBurner) as exc:
-            status = str(exc)
-        _set_status(profile, status)
+            status, extra = str(exc), {}
+        _set_status(profile, status, **extra)
         results.append((name, status))
     return results
 
@@ -539,7 +551,8 @@ def main(argv: list[str]) -> int:
         return 0
     results = asyncio.run(check(cfg))
     for name, status in results:
-        print(f"@{name}: {status}")
+        seen = read_status(PROFILES / name) if status == "ok" else {}
+        print(f"@{name}: {status}" + (f" ({seen['app']}; write hooks {seen['write_hooks']})" if "app" in seen else ""))
     if not results:
         print("no discovery burners: run python -m services.worker.reader login")
     return 0 if results and all(status == "ok" for _, status in results) else 1

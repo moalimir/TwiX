@@ -5,7 +5,8 @@ Usage: browser_adapter.py <action> <target_tweet_id> <target_user_id> <content> 
        browser_adapter.py login | check
 
 Prints one JSON object on success: {"tweet_id": "..."} for post/reply/quote, {"ok": true}
-otherwise (login/check add "username"). Exit 3: nothing sent, try later (profile busy, Chrome
+otherwise (login adds "username"; check also adds "app" and "write_hooks", and pauses when a
+write hook matches no post on home). Exit 3: nothing sent, try later (profile busy, Chrome
 missing, target not shown). Exit 4: nothing sent, pause TwiX (signed out, challenge, wrong
 account, page changed). Any other failure: the outcome is unknown and TwiX asks for
 reconciliation.
@@ -40,12 +41,14 @@ import re
 import sys
 import time
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from services.common.xpage import SEL, SPEC, challenged  # noqa: E402
+from services.common.xpage import (CANARY, CANARY_JS, PRIMARY_STATUS, SEL, SPEC, app_name,  # noqa: E402
+                                   challenged, hooks_note)
 
 LOCK = ROOT / "data" / "browser.lock"
 WRITES = ("post", "reply", "quote")
@@ -275,8 +278,8 @@ def act(page, job: dict, expected: str | None) -> dict:
     action = job["action"]
     open_page(page, job)
     handle = guard(page, expected)
-    if action in ("login", "check"):
-        return {"ok": True, "username": handle}
+    if action == "check":
+        return check_hooks(page, handle)
     pause(1.2, 3.0)
     if action in USER_TARGET:
         # /i/user/{id} redirects to the handle; the new app's follow control is labelled with it
@@ -324,6 +327,18 @@ def act(page, job: dict, expected: str | None) -> dict:
     if not button.count():
         raise Stop(PAUSE, f"{action} button not found (page changed)")
     return toggle(page, action, button, tweet.locator(done).first)
+
+
+def check_hooks(page, handle: str) -> dict:
+    """Which X app the primary gets, and whether the write hooks still match its posts; read-only."""
+    app = app_name(bool(page.locator(SEL["classic_layout"]).count()))
+    visible(page.locator("article").first)
+    missing = page.evaluate(CANARY_JS, CANARY)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    PRIMARY_STATUS.write_text(json.dumps({"handle": handle, "app": app, "write_hooks": hooks_note(missing), "at": stamp}))
+    if missing:
+        raise Stop(PAUSE, f"write hooks not found on X's {app} ({', '.join(missing)}): X changed its page")
+    return {"ok": True, "username": handle, "app": app, "write_hooks": hooks_note(missing)}
 
 
 def settings() -> tuple[str | None, dict]:

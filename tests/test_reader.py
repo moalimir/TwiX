@@ -82,6 +82,7 @@ class Page:
     def __init__(self, routes=None, handle: str | None = "alice", redirect: str | None = None):
         self.routes, self.handle, self.redirect, self.captcha = routes or {}, handle, redirect, False
         self.newer = False  # X's newer page layout
+        self.missing = []  # write hooks the canary finds on no post
         self.url, self.visits, self.listeners, self.batches = "about:blank", [], [], []
         self.mouse = SimpleNamespace(wheel=self._wheel)
 
@@ -93,6 +94,10 @@ class Page:
 
     def locator(self, selector):
         return Locator(self, selector)
+
+    async def evaluate(self, script, arg=None):
+        assert script == reader.CANARY_JS and [name for name, _ in arg] == ["like", "bookmark", "repost"]
+        return self.missing
 
     async def goto(self, url, **_):
         self.visits.append(url)
@@ -261,6 +266,7 @@ def test_open_reader_rotation_and_identity(tmp_path: Path) -> None:
     # bob gets X's new web app: used like any burner
     opened = asyncio.run(use({"bob": "bob", "carol": "carol", "_newer": ("bob",)}))
     assert opened[:2] == [("bob", False), ("bob", "closed")] and reader.read_status(profiles / "bob")["status"] == "ok"
+    assert reader.read_status(profiles / "bob")["app"] == "new web app"
 
     for handles, kind, reason in (({}, reader.NoBurner, "burner_unavailable"),
                                   ({"bob": "bob", "_redirect": "https://x.com/account/access"},
@@ -318,6 +324,8 @@ def test_login_check_and_health(tmp_path: Path) -> None:
     # the failed `login other` kept its profile folder, so it shows up as a signed-out burner
     assert dict(results) == {"burner_1": "ok", "burner_2": "login required: burner profile burner_2 is signed out",
                              "other": "login required: burner profile other is signed out"}
+    seen = reader.read_status(profiles / "burner_1")
+    assert (seen["app"], seen["write_hooks"]) == ("classic layout", "ok") and "app" not in reader.read_status(profiles / "burner_2")
     assert health.burner_handles(profiles) == {"burner_1", "burner_2", "other"}
     probe = health._burner_probe(profiles)
     assert probe["ok"] and probe["detail"].startswith("1 of 3 discovery burners signed in (")

@@ -258,7 +258,9 @@ def test_setup_checklist_and_primary_handle(tmp_path: Path) -> None:
     local = tmp_path / "settings.local.yaml"
     chat = {"name": "Chat", "ok": True, "detail": "9Router answers"}
     burners = {"name": "Discovery burners", "ok": False, "detail": "No discovery burner"}
+    seen = tmp_path / "primary-status.json"
     with (patch.object(config, "LOCAL_PATH", local), patch.object(health, "_chat_probe", lambda cfg: chat),
+          patch.object(read, "PRIMARY_STATUS", seen),
           patch.object(health, "_burner_probe", lambda: burners), patch.object(health, "burner_handles", lambda: {"reader1"})):
         config.settings.cache_clear()
         server, port = _serve(db)
@@ -281,6 +283,13 @@ def test_setup_checklist_and_primary_handle(tmp_path: Path) -> None:
             jobs.remember_primary(['{"ok": true, "username": "other"}'])  # already set: kept
             assert config.settings()["discovery"]["primary_handle"] == "Main_1"
             assert _call(port, "/api/setup")[1][1]["ok"] is True
+
+            # the primary's last check shows which X app it gets; a missing write hook undoes the step
+            seen.write_text('{"handle": "main_1", "app": "new web app", "write_hooks": "ok", "at": "2026-12-06T10:00:00+00:00"}')
+            step = _call(port, "/api/setup")[1][1]
+            assert step["ok"] is True and "X's new web app, write hooks ok (checked" in step["detail"]
+            seen.write_text('{"handle": "Main_1", "app": "classic layout", "write_hooks": "missing: like"}')
+            assert _call(port, "/api/setup")[1][1]["ok"] is False
         finally:
             server.shutdown()
             config.settings.cache_clear()

@@ -296,6 +296,27 @@ def test_writes_confirmed_by_x_response() -> None:
             assert exc is moved
 
 
+def test_check_records_app_and_hook_canary() -> None:
+    """`check` records which X app the primary gets and pauses when a write hook matches no post."""
+    def page(classic, missing):
+        loc = type("L", (), {"count": lambda self: int(classic), "first": property(lambda self: self)})()
+        return type("Page", (), {"locator": lambda self, sel: loc,
+                                 "evaluate": lambda self, js, arg: missing})()
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(browser_adapter, "PRIMARY_STATUS", Path(tmp) / "s.json"), \
+            patch.object(browser_adapter, "visible", lambda loc, ms=0: True):
+        got = browser_adapter.check_hooks(page(False, []), "me")
+        assert got == {"ok": True, "username": "me", "app": "new web app", "write_hooks": "ok"}
+        assert '"app": "new web app"' in browser_adapter.PRIMARY_STATUS.read_text()
+        assert browser_adapter.check_hooks(page(True, None), "me")["write_hooks"] == "not checked (no post shown)"
+        try:
+            browser_adapter.check_hooks(page(True, ["like", "repost"]), "me")
+            raise AssertionError("missing hooks passed")
+        except browser_adapter.Stop as exc:
+            assert exc.code == browser_adapter.PAUSE and "(like, repost)" in str(exc)
+        assert "missing: like, repost" in browser_adapter.PRIMARY_STATUS.read_text()
+
+
 def test_new_app_hooks_format() -> None:
     """Hooks format with each placeholder they use, and the follow hook needs the handle."""
     sel = browser_adapter.SEL
@@ -391,6 +412,7 @@ if __name__ == "__main__":
     test_focus_emulation()
     test_guard_layouts()
     test_writes_confirmed_by_x_response()
+    test_check_records_app_and_hook_canary()
     test_new_app_hooks_format()
     for test in (test_scheduler_pauses_on_refused_write, test_extension_relay, test_browser_engine_settings,
                  test_browser_service_helpers):
