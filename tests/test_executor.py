@@ -88,7 +88,7 @@ def test_failure_classification():
 
 
 def test_invalid_command_rejected_before_launch():
-    for path in ("xactions", "typo", [], None):
+    for path in ("typo", [], None):
         cfg = {"execution": {"write_path": path}}
         with patch("services.operator.executor.subprocess.Popen") as popen:
             assert live_execute(REPLY, cfg, None) == {"error": "unsupported_write_path"}

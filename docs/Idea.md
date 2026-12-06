@@ -59,9 +59,9 @@ Hook TwiX's intelligence step (`drafter`, `screen`, `critic`) to an existing age
 
 ---
 
-## Playwright-assisted discovery session refresh
+## Browser-assisted discovery session refresh
 
-Add an on-demand command that reuses a dedicated, persistent Playwright browser profile for the discovery account. It removes the manual cookie copy-and-paste step when the browser already has a valid session.
+Add an on-demand command that reuses a dedicated, persistent browser profile for the discovery account, driven by the same Pydoll engine as the write path. It removes the manual cookie copy-and-paste step when the browser already has a valid session.
 
 1. Open the discovery profile. If X asks for sign-in or verification, the operator completes it in the browser.
 2. Read only the `auth_token` and `ct0` cookies scoped to `x.com` and pass them in memory to the existing `twscrape` importer for `data/accounts.db`.
@@ -69,7 +69,6 @@ Add an on-demand command that reuses a dedicated, persistent Playwright browser 
 
 Keep the profile outside the repository and separate from everyday Chrome and the primary publishing profile. Keep cookie values out of command arguments, the clipboard, and logs. Use the command on demand. If X has ended the browser session, the operator signs in again.
 
-[Playwright persistent profiles](https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch-persistent-context)
 
 ---
 

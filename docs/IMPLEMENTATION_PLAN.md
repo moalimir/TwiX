@@ -52,8 +52,8 @@ Grounded in the current code:
   review, and dry-run path. Live media posting requires a verified adapter
   that supports X API media upload.
 - The default live adapter drives a dedicated profile through a selectable
-  engine: Pydoll with installed Chrome (default, desktop), CloakBrowser
-  (servers), or Patchright with installed Chrome (fallback). An optional
+  engine: Pydoll with installed Chrome (default, desktop) or CloakBrowser
+  (servers). An optional
   always-on browser service keeps the session alive.
   The Chrome extension is the optional desktop alternative. Both use the scheduler's confirmation contract. Each
   has offline coverage and awaits live verification.
@@ -222,7 +222,7 @@ confirms the individually approved post.
 - **Live media posting.** The forward → queue → review → dry-run path ships in
   Phase 6. Going live requires a verified media-capable X API adapter. Until
   then media reaches `DRY_RUN` only, and the operator can still post by hand. An
-  optional local markdown-to-PNG card render (Playwright) sent to Telegram is a
+  optional local markdown-to-PNG card render (headless browser) sent to Telegram is a
   convenience on top.
 - **Retweet.** Use `quote` instead.
 - **Telegram-channel news source.** Add later as a second source adapter; no
@@ -268,8 +268,8 @@ confirms the individually approved post.
 ## Scheduling and browser execution
 
 The scheduler enforces waking hours, cooldowns and ledger caps across adapters.
-The browser adapter runs the selected engine (Pydoll, CloakBrowser, or
-Patchright) on the dedicated profile, per action or attached to the
+The browser adapter runs the selected engine (Pydoll or CloakBrowser) on the
+dedicated profile, per action or attached to the
 always-on browser service. The extension runs in its assigned Chrome profile.
 Live verification order: Pydoll on macOS (per action, then always-on), the
 extension on macOS, then CloakBrowser on a Linux server under Xvfb. Keep dry

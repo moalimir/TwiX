@@ -59,7 +59,7 @@ FIELDS = [
     ]),
     ("Write path", [
         ("execution.write_path", "choice", "Live writes go through", "browser: drives the TwiX profile with the engine below (default). extension: the TwiX extension acts in your own open Chrome; no media. Dry run still decides whether anything is sent.", ("browser", "extension")),
-        ("execution.browser.engine", "choice", "Browser engine", "pydoll (default) or patchright drive your installed Chrome. cloakbrowser is for servers and needs your own CloakHQ license key (the free key allows one session). A profile keeps its browser: Chrome to CloakBrowser needs a new profile.", BROWSER_ENGINES),
+        ("execution.browser.engine", "choice", "Browser engine", "pydoll (default) drives your installed Chrome. cloakbrowser is for servers and needs your own CloakHQ license key (the free key allows one session). A profile keeps its browser: Chrome to CloakBrowser needs a new profile.", BROWSER_ENGINES),
         ("execution.browser.cdp_url", "cdp?", "Always-on browser address", "Loopback only, e.g. http://127.0.0.1:9222, served by scripts/browser_service.py. Empty opens the browser per action.", None),
         ("execution.extension_primary_id", "xid?", "Extension primary account ID", "Numeric X account ID allowed to claim extension jobs.", None),
         ("execution.browser.offscreen", "bool", "Keep the browser window off screen", "Browser path only. The window still opens; it is placed outside the visible screen.", None),

@@ -18,6 +18,5 @@ node_modules/
 .DS_Store
 data/dashboard_token
 config/settings.local.yaml
-data/sessions.json
 data/browser-profile/
 data/browser.lock

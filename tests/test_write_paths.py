@@ -1,11 +1,10 @@
-"""Write paths: executor selection and exit codes, the Patchright adapter's pure helpers, and the
+"""Write paths: executor selection and exit codes, the browser adapter's pure helpers, and the
 extension relay (adapter <-> dashboard <-> extension) on a temporary database. No browser, no X.
 
 Run standalone:  python tests/test_write_paths.py
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import sys
 import tempfile
@@ -33,7 +32,6 @@ def test_executor_paths_and_codes() -> None:
     browser = {"execution": {"browser": {"media_upload_verified": True}}}
     assert executor.write_path(browser) == "browser" and executor.media_upload_ready(browser)
     assert not executor.media_upload_ready({"execution": {**browser["execution"], "write_path": "extension"}})
-    assert not executor.media_upload_ready({"execution": {"xactions": {"media_upload_verified": True}}})
     assert _execute(REPLY, stdout='{"tweet_id":456}', cfg={"execution": {"write_path": "extension"}},
                     argv=[sys.executable, str(ROOT / "scripts/extension_adapter.py"), "reply", "123", "", REPLY["content"]],
                     expected_timeout=200) == {"tweet_id": "456"}
@@ -76,7 +74,7 @@ def test_browser_adapter_helpers() -> None:
 
 def test_browser_engine_settings(tmp_path: Path) -> None:
     on = lambda **browser: {"execution": {"browser": browser}}
-    assert config.browser_engine({}) == "pydoll" and config.browser_engine(on(engine="patchright")) == "patchright"
+    assert config.browser_engine({}) == "pydoll" and config.browser_engine(on(engine="cloakbrowser")) == "cloakbrowser"
     assert config.browser_engine(on(engine="selenium")) is None
     assert config.browser_cdp_url(on()) is None
     assert config.browser_cdp_url(on(cdp_url="http://127.0.0.1:9222/")) == "http://127.0.0.1:9222"
@@ -103,23 +101,17 @@ def test_browser_engine_settings(tmp_path: Path) -> None:
     with patch.object(health.importlib.util, "find_spec", lambda name: object()):
         assert "loopback" in health.live_probe(live, False)["detail"]
 
-    # One browser per profile: Pydoll and Patchright share Chrome; CloakBrowser needs its own.
+    # One browser per profile: installed Chrome (pydoll) or CloakBrowser, never both.
     profile = tmp_path / "profile"
-    browser_adapter.pin_browser(profile, "patchright")
+    browser_adapter.pin_browser(profile, "pydoll")
     browser_adapter.pin_browser(profile, "pydoll")
     assert (profile / browser_adapter.BROWSER_MARK).read_text().strip() == "chrome"
-    legacy = tmp_path / "legacy"
-    legacy.mkdir()
-    (legacy / "Local State").write_text("{}")
-    for path in (profile, legacy):
-        try:
-            browser_adapter.pin_browser(path, "cloakbrowser")
-            raise AssertionError("browser switched on one profile")
-        except browser_adapter.Stop as exc:
-            assert exc.code == browser_adapter.PAUSE and "new execution.browser.profile_dir" in str(exc)
-    assert not (legacy / browser_adapter.BROWSER_MARK).exists()  # a refusal changes nothing
-    browser_adapter.pin_browser(legacy, "pydoll")
-    assert (legacy / browser_adapter.BROWSER_MARK).read_text().strip() == "chrome"
+    try:
+        browser_adapter.pin_browser(profile, "cloakbrowser")
+        raise AssertionError("browser switched on one profile")
+    except browser_adapter.Stop as exc:
+        assert exc.code == browser_adapter.PAUSE and "new execution.browser.profile_dir" in str(exc)
+    assert (profile / browser_adapter.BROWSER_MARK).read_text().strip() == "chrome"  # a refusal changes nothing
     browser_adapter.pin_browser(tmp_path / "server", "cloakbrowser")
     try:
         browser_adapter.pin_browser(tmp_path / "server", "pydoll")
@@ -175,7 +167,7 @@ def test_humanized_click() -> None:
     except RuntimeError:
         pass
     plain = FakeLocator(None)
-    browser_adapter.click(object(), plain)  # Patchright and CloakBrowser pages click directly
+    browser_adapter.click(object(), plain)  # CloakBrowser pages click directly
     assert plain.clicked and len(clicks) == 1
 
 
@@ -207,14 +199,12 @@ class Clock:
 
 def test_extension_relay(tmp_path: Path) -> None:
     (tmp_path / "data").mkdir()
-    roles = tmp_path / "data/sessions.json"
-    roles.write_text(json.dumps({"22": {"role": "primary", "handle": "me"}, "33": {"role": "burner", "handle": "b"}}))
-    cfg = {"discovery": {"primary_handle": "@me"}}
-    with closing(_con(tmp_path)) as con, patch.object(config, "ROOT", tmp_path), \
-            patch.object(relay, "datetime") as fake_dt:
+    cfg = {"discovery": {"primary_handle": "@me"}, "execution": {"extension_primary_id": "22"}}
+    with closing(_con(tmp_path)) as con, patch.object(relay, "datetime") as fake_dt:
         assert config.extension_primary_id(cfg) == "22"
-        assert config.extension_primary_id({"execution": {"extension_primary_id": "44"}}) == "44"
+        assert config.extension_primary_id({"execution": {"extension_primary_id": 44}}) == "44"
         assert config.extension_primary_id({"execution": {"extension_primary_id": "bad"}}) is None
+        assert config.extension_primary_id({}) is None
         clock = Clock()
         fake_dt.now = lambda tz=None: clock.now
         job = extension_adapter.parse_args(["reply", "123", "", "hello"])

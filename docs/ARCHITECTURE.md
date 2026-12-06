@@ -176,13 +176,12 @@ Pacing is **dynamic**, not a fixed script. A strategy-portfolio bandit over `out
 Dry-run is the default. The scheduler launches one of two built-in adapters
 when live execution is explicitly enabled.
 
-- `browser` drives a dedicated primary profile through one of three engines
-  (`execution.browser.engine`). The sign-in and identity check jobs are
+- `browser` drives a dedicated primary profile through one of two engines
+  (`execution.browser.engine`): `pydoll` on desktops, `cloakbrowser` on servers. The sign-in and identity check jobs are
   available under Health.
 - `extension` passes a job through the dashboard relay to the primary Chrome
   profile. The relay checks the account ID against `execution.extension_primary_id`.
-  Upgrades can reuse the previously verified primary binding when its handle
-  still matches. The extension only reads the account-ID cookie for claiming
+  The extension only reads the account-ID cookie for claiming
   work. Login credentials stay in the profile.
 
 Both adapters check the signed-in handle against `discovery.primary_handle`.
@@ -204,7 +203,6 @@ All engines run the same X steps, identity guard and exit codes in
 | --- | --- | --- | --- |
 | `pydoll` (default) | Installed Google Chrome | Pydoll over raw CDP, through its Playwright-compatible API | Desktop default (macOS, Windows, Linux desktop). No WebDriver or Playwright driver; clicks follow human-like curved mouse paths. MIT. |
 | `cloakbrowser` | CloakBrowser's patched Chromium | Playwright through the CloakBrowser wrapper | Servers. Its build hides server hardware (software WebGL, missing fonts). Each operator installs it and supplies their own license key; the free key allows one session, which is enough. |
-| `patchright` | Installed Google Chrome | Patchright (patched Playwright) | Fallback on installed Chrome. Open source, no key. |
 
 On a desktop, the `extension` write path is the optional alternative: it acts
 in the operator's own everyday Chrome with no debugging port at all.
@@ -221,15 +219,14 @@ Rules that hold for every engine:
 - **One browser per profile.** The adapter records which browser built the
   profile (`.twix-browser`: `chrome` or `cloakbrowser`) on first use and pauses
   if the other one is selected. X would otherwise see a new device on the same
-  account. Pydoll and Patchright both drive installed Chrome, so they can
-  swap on one profile. To move between Chrome and CloakBrowser, set a new
+  account. To move between Chrome and CloakBrowser, set a new
   `profile_dir` and sign in again. The scheduler never switches engines or
   write paths automatically.
 - **Visible window.** Every engine runs headed. Servers use Xvfb.
 - **Real input.** Clicks and keys are trusted input events with human-paced
   pauses. With Pydoll, clicks move the pointer along a curved path first.
   CloakBrowser adds its own humanized input when it launches per action.
-  No viewport, user-agent, or header overrides on the Chrome engines.
+  No viewport, user-agent, or header overrides with installed Chrome.
 - **Identity guard before every action.** A challenge page, a signed-out
   profile, or another account pauses TwiX with nothing sent.
 
@@ -410,7 +407,7 @@ x-growth-engine/            # repo root (dir: TwiX)
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
 │   ├── add_account.py       # discovery account setup
-│   ├── browser_adapter.py   # browser write path: pydoll | cloakbrowser | patchright
+│   ├── browser_adapter.py   # browser write path: pydoll | cloakbrowser
 │   └── browser_service.py   # optional always-on browser with session keep-alive
 └── deploy/systemd/          # worker, operator, dashboard, auditor, audit timer, browser
 ```
@@ -419,13 +416,13 @@ x-growth-engine/            # repo root (dir: TwiX)
 
 `twscrape` depends on changing X behavior. Test dependency upgrades in a
 throwaway environment and verify discovery before changing a running setup.
-`requirements.txt` pins Pydoll (`pydoll-python`) to 3.0.1 for the default engine. The
-optional engines are pinned in `requirements-engines.txt` (CloakBrowser 0.8.0,
-Patchright 1.64.4). Every engine is imported only when selected. The Chrome engines use the separately installed
-Google Chrome. Check identity, confirmation and error handling when any of
+`requirements.txt` pins Pydoll (`pydoll-python`) to 3.0.1 for the default
+engine. The server engine is pinned in `requirements-engines.txt`
+(CloakBrowser 0.8.0). Each engine is imported only when selected. Pydoll uses
+the separately installed Google Chrome. Check identity, confirmation and error handling when any of
 these components changes.
 
-Licensing: Pydoll is MIT and Patchright is Apache-2.0. CloakBrowser's
+Licensing: Pydoll is MIT. CloakBrowser's
 wrapper is MIT, but its browser binary is proprietary. It needs a CloakHQ
 license key, checks it with cloakbrowser.dev on every launch, and may not be
 redistributed. TwiX never bundles the binary or a key. Each operator installs

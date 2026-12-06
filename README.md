@@ -106,7 +106,7 @@ are editable under **Settings → Models**.
 | `services/common` | shared config + db helpers |
 | `config/` | `settings.yaml` + prompt files |
 | `scripts/init_db.py` | create `data/state.db` (run first) |
-| `scripts/browser_adapter.py` | browser write path: Pydoll (default), CloakBrowser (servers), Patchright (fallback) |
+| `scripts/browser_adapter.py` | browser write path: Pydoll (default, desktop), CloakBrowser (servers) |
 | `scripts/browser_service.py` | optional always-on browser that keeps the session fresh |
 | `extension/twix-session` | optional Chrome extension write path for your own Chrome |
 | `deploy/systemd`, `deploy/launchd` | service units for Linux; launch agent generator for macOS |
@@ -200,7 +200,7 @@ discovery or auditor reads. TwiX has no measured suspension rate, and the
 
 X generally requires express written permission for scraping, subject to
 applicable law. Its automation rules also warn that scripting the website can
-lead to permanent suspension. Switching discovery to Patchright would still
+lead to permanent suspension. Moving discovery into a browser would still
 send automated requests to X. [X Terms of Service](https://x.com/en/tos) ·
 [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
@@ -456,10 +456,7 @@ ledger evidence, active plans and the highest plan ID are retained. Run
       and the profile lock keeps sign-in, checks and writes from overlapping.
       CloakHQ's license (v1.3) reserves the latest major browser version for paid
       subscriptions.
-    - `patchright` (fallback): `patchright==1.64.4` from `requirements-engines.txt`
-      and an installed Google Chrome.
 
-    Pydoll and Patchright share installed Chrome and can swap on one profile.
     A profile built by Chrome cannot switch to CloakBrowser, or back: set a new
     `execution.browser.profile_dir` and sign in again.
     Under **Health → Run now**, **Sign in the primary (TwiX browser)** opens the
@@ -480,14 +477,14 @@ ledger evidence, active plans and the highest plan ID are retained. Run
   - `extension` (optional, desktop) runs actions in the primary account's own Chrome profile. Load
     `extension/twix-session` as an unpacked extension, or reload it after upgrading.
     Set the primary handle in **Settings → Discovery** and its numeric account ID
-    in **Settings → Write path**. Existing verified primary bindings still work.
+    in **Settings → Write path**.
     Copy the dashboard token from **Health** into the extension options, enable
     **Run approved TwiX actions in this profile**, and save. Keep Chrome open.
     The relay uses the account ID for claims. Login credentials stay in Chrome.
 
   Select the path explicitly and restart the operator to apply changes. There is
-  no automatic failover. An old `write_path: xactions` setting blocks live writes
-  until you select a supported path. Only the browser path accepts media,
+  no automatic failover. An unknown `write_path` blocks live writes until you
+  select a supported path. Only the browser path accepts media,
   with a separate `execution.browser.media_upload_verified` setting, off by default.
 
   Both paths depend on X's web interface and await live verification. Read-only

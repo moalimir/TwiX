@@ -111,7 +111,7 @@ execution:
                                    # extension: the TwiX extension runs actions in your own Chrome (no media)
   extension_primary_id: null       # numeric primary account ID for the extension relay
   browser:
-    engine: pydoll                 # pydoll (default) | patchright: both drive installed Chrome on this machine
+    engine: pydoll                 # pydoll (default): drives the installed Chrome on this machine
                                    # cloakbrowser: servers; needs your own CloakHQ key (free key = one session)
                                    # a profile keeps its browser: switching Chrome <-> CloakBrowser needs a new profile_dir
     cdp_url: null                  # loopback CDP URL of scripts/browser_service.py, e.g. http://127.0.0.1:9222; null opens per action

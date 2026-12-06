@@ -13,7 +13,6 @@ reconciliation.
 `execution.browser.engine` picks how the browser is driven; every engine runs the same steps:
   pydoll       (default) Pydoll drives the installed Google Chrome over raw CDP through its
                Playwright-compatible API; clicks follow human-like curved mouse paths.
-  patchright   Patchright drives the installed Google Chrome (channel="chrome"). Fallback.
   cloakbrowser CloakBrowser's patched Chromium through its Playwright wrapper, for servers. The
                operator installs it and keeps their own license key; TwiX never reads the key.
 A profile keeps the browser it was first used with (Chrome or CloakBrowser): a switch would show X
@@ -152,7 +151,7 @@ def visible(locator, wait_ms: int = 15_000) -> bool:
 
 
 def click(page, locator) -> None:
-    """Pydoll moves the pointer along a human-like curve; the other engines click directly."""
+    """Pydoll moves the pointer along a human-like curve; CloakBrowser pages click directly."""
     mouse = getattr(getattr(page, "tab", None), "mouse", None)  # only Pydoll pages expose a native tab
     if mouse is None:
         locator.click()
@@ -286,21 +285,17 @@ def browser_options(cfg: dict) -> tuple[str, str | None]:
 
 
 def pin_browser(profile: Path, engine: str) -> None:
-    """One browser per profile. Pydoll and Patchright share installed Chrome, so they can swap."""
+    """One browser per profile: installed Chrome (pydoll) or CloakBrowser, never both."""
     browser = "cloakbrowser" if engine == "cloakbrowser" else "chrome"
     mark = profile / BROWSER_MARK
-    if mark.is_file():
-        used = mark.read_text().strip()
-    else:  # profiles from before the mark were always built by installed Chrome
-        used = "chrome" if (profile / "Local State").exists() else None
-    if used is None:
+    if not mark.is_file():
         profile.mkdir(parents=True, exist_ok=True)
         mark.write_text(browser + "\n")
-    elif used != browser:
+        return
+    used = mark.read_text().strip()
+    if used != browser:
         raise Stop(PAUSE, f"this profile was set up with {used}; set a new execution.browser.profile_dir "
                           f"and sign in again to use {browser}")
-    elif not mark.is_file():
-        mark.write_text(browser + "\n")
 
 
 def keep_open(context, pages: list) -> None:
@@ -324,8 +319,6 @@ def start_page(stack: ExitStack, engine: str, profile: Path, args: list[str], cd
         return context.pages[0] if context.pages else context.new_page()
     if engine == "pydoll":
         from pydoll.playwright.sync_api import sync_playwright
-    elif engine == "patchright":
-        from patchright.sync_api import sync_playwright
     else:  # attach to the always-on CloakBrowser with the plain Playwright it installs
         from playwright.sync_api import sync_playwright
     playwright = stack.enter_context(sync_playwright())

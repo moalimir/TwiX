@@ -14,8 +14,8 @@ scheduler disposes. One operator, one machine, one SQLite database.
 - `services/operator` — control bot (Telegram) + scheduler/dispatcher. The ONLY
   component that executes writes, through the executor (dry-run default). Live write paths
   (`execution.write_path`): `browser` (default; engine in `execution.browser.engine`:
-  `pydoll` + installed Chrome (default, desktop), `cloakbrowser` (servers, operator's own
-  license key), `patchright` + installed Chrome (fallback)), `extension` (optional on a desktop:
+  `pydoll` + installed Chrome (default, desktop) or `cloakbrowser` (servers, operator's own
+  license key)), `extension` (optional on a desktop:
   the TwiX Chrome extension in the operator's own Chrome via the dashboard relay). One browser (Chrome or CloakBrowser) per profile; optional
   always-on browser (`scripts/browser_service.py`, loopback CDP). All unverified against live X.
 - `services/auditor` — visibility + reach audits, outcome sampling, breakers, and
@@ -92,7 +92,7 @@ the same steps directly.
 
 - Python 3.10+. Prefer the standard library. The Python dependencies and their
   versions are in `requirements.txt`, including Pydoll for the default browser engine.
-  Optional browser engines (CloakBrowser, Patchright) are in `requirements-engines.txt`.
+  The server engine (CloakBrowser) is in `requirements-engines.txt`.
   Never bundle the CloakBrowser binary or handle its license key.
   Import heavy or optional dependencies lazily so pure logic stays testable offline.
 - Keep deterministic logic pure and injectable (clock, executor, drafter, critic);

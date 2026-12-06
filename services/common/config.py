@@ -1,7 +1,6 @@
 """Shared config + secret loading for TwiX services."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from functools import lru_cache
@@ -82,22 +81,10 @@ def secret(name: str) -> str:
 
 def extension_primary_id(cfg: dict) -> str | None:
     configured = cfg.get("execution", {}).get("extension_primary_id")
-    if configured is not None:
-        return str(configured) if re.fullmatch(r"[1-9][0-9]{0,19}", str(configured)) else None
-    # Preserve previously verified primary bindings on upgrade.
-    try:
-        roles = json.loads((ROOT / "data/sessions.json").read_text())
-    except (OSError, ValueError):
-        return None
-    handle = (cfg.get("discovery", {}).get("primary_handle") or "").lstrip("@").lower()
-    if isinstance(roles, dict):
-        for uid, role in roles.items():
-            if isinstance(role, dict) and role.get("role") == "primary" and str(role.get("handle")).lower() == handle:
-                return uid
-    return None
+    return str(configured) if configured is not None and re.fullmatch(r"[1-9][0-9]{0,19}", str(configured)) else None
 
 
-BROWSER_ENGINES = ("pydoll", "patchright", "cloakbrowser")  # each is also its Python module name
+BROWSER_ENGINES = ("pydoll", "cloakbrowser")  # each is also its Python module name
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
