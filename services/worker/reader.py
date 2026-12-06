@@ -16,6 +16,7 @@ everything if it finds the primary account there.
 from __future__ import annotations
 
 import argparse
+import base64
 import asyncio
 import fcntl
 import json
@@ -42,6 +43,8 @@ HANDLE = re.compile(r"^\w{1,15}$")
 LOGIN_PATHS = ("/i/flow/login", "/login")
 X = "https://x.com"
 PAGE_MS = 45_000
+CAPTURES = ROOT / "data" / "captures"
+API = re.compile(r"https://(?:x\.com/i/api|api\.x\.com)/")
 WAITS = (15.0, 8.0)  # seconds to wait for X's data after a page load, then after each scroll
 MAX_SCROLLS = 40  # shortcut: about 800 items per read at X's page size; raise only if audits need more
 BUSY_WAIT = 600.0
@@ -149,7 +152,7 @@ class BrowserReader:
 
     # ---- page steps ----
 
-    async def verify(self, expected: str, primary: str) -> str:
+    async def verify(self, expected: str, primary: str, *, classic_only: bool = True) -> str:
         """The signed-in handle, refused unless it is this burner and never the primary."""
         await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
         await self.check_page()
@@ -162,7 +165,7 @@ class BrowserReader:
                            "sign it out (identity isolation)")
         if handle.lower() != expected.lower():
             raise ReadError(f"wrong account: burner profile {expected} is signed in as @{handle}")
-        if not await self.page.locator(SEL["classic_layout"]).count():
+        if classic_only and not await self.page.locator(SEL["classic_layout"]).count():
             # that layout loads timelines from api.x.com/1.1/flow/timeline.json, which the parsers do not read
             raise ReadError(f"newer X layout: burner @{handle} gets X's newer page layout, which discovery "
                             "cannot read yet; use a burner on the classic layout")
@@ -412,13 +415,89 @@ async def check(cfg: dict, *, profiles: Path = PROFILES, launch=_launch) -> list
     return results
 
 
+async def capture(cfg: dict, burner: str | None = None, handle: str = "X", *, profiles: Path = PROFILES,
+                  out: Path = CAPTURES, launch=_launch, pause=_human_pause) -> Path:
+    """Save the raw API responses X sends for each page discovery reads, to map X's new web app.
+    Read-only, through one burner on either app. The files hold public posts: they stay local."""
+    names = burners(profiles)
+    name = (burner or (names[0] if names else "")).lstrip("@").lower()
+    if name not in names:
+        raise SystemExit(f"no burner profile {name or '(none)'}: run python -m services.worker.reader login")
+    if not HANDLE.match(handle):
+        raise SystemExit(f"not an X handle: {handle!r}")
+    discovery = cfg.get("discovery", {})
+    pages = [("search", f"{X}/search?q={quote(term)}&src=typed_query&f=live") for term in discovery.get("search_terms", [])[:1]]
+    if discovery.get("list_id"):
+        pages.append(("list", f"{X}/i/lists/{int(discovery['list_id'])}"))
+    pages.append(("profile", f"{X}/{handle}"))
+    folder = out / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    got = []
+
+    def keep(response) -> None:
+        if API.match(response.url) and getattr(getattr(response, "request", None), "method", "") != "OPTIONS":
+            got.append(response)  # CORS preflights carry no body
+
+    async with AsyncExitStack() as stack:
+        if not _lock(stack, profiles / name):
+            raise SystemExit(f"burner profile {name} is busy")
+        page = await launch(stack, profiles / name, show=False)
+        reader = BrowserReader(page, pause=pause)
+        await reader.verify(name, _primary(cfg), classic_only=False)
+        page.on("response", keep)
+        while pages:
+            kind, url = pages.pop(0)
+            got.clear()
+            await pause(2.0, 5.0)
+            await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_MS)
+            await reader.check_page()
+            await pause(6.0, 9.0)
+            (folder / kind).mkdir(mode=0o700, parents=True, exist_ok=True)
+            # the new app renders the first page of posts into the HTML; scrolling fetches the rest as JSON
+            (folder / kind / "page.html").write_text(await page.content())
+            for _ in range(5):
+                await asyncio.wait_for(page.mouse.wheel(0, random.randint(1200, 1800)), 10)
+                await pause(2.5, 4.0)
+            for n, response in enumerate(list(got)):
+                record = {"url": response.url, "status": response.status}
+                try:
+                    record["body"] = await response.json()
+                except Exception as exc:  # keep non-JSON bodies raw; a CORS preflight has none
+                    try:
+                        raw = await asyncio.wait_for(response.body(), 3)  # streaming endpoints never finish
+                    except Exception:
+                        continue
+                    if not raw:
+                        continue
+                    record |= {"error": str(exc)[:200], "raw_base64": base64.b64encode(raw[:4_000_000]).decode()}
+                op = urlsplit(response.url).path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".json")
+                (folder / kind / f"{n:02d}-{op}.json").write_text(json.dumps(record, indent=1))
+            if kind == "profile":  # then one of the account's posts, and its followers and following
+                links = await page.evaluate("[...document.querySelectorAll('a[href*=\"/status/\"]')].map(a => a.getAttribute('href'))")
+                post = next((u for u in links if re.fullmatch(rf"/{handle}/status/\d+", u, re.I)), None)
+                pages += [("post", f"{X}{post}")] if post else []
+                pages += [("followers", f"{X}/{handle}/followers"), ("following", f"{X}/{handle}/following")]
+        page.remove_listener("response", keep)
+    return folder
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m services.worker.reader")
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("login", help="sign in a burner in a visible window").add_argument("handle", nargs="?")
     sub.add_parser("check", help="confirm each burner profile is still signed in")
+    cap = sub.add_parser("capture", help="save the raw API responses of each page discovery reads (local only)")
+    cap.add_argument("--burner", help="burner profile to use (default: the first)")
+    cap.add_argument("--handle", default="X", help="public account whose profile, post and followers to open")
     args = ap.parse_args(argv)
     cfg = settings()
+    if args.command == "capture":
+        folder = asyncio.run(capture(cfg, args.burner, args.handle))
+        files = sorted(folder.rglob("*.json"))
+        for kind in sorted({f.parent.name for f in files}):
+            ops = [f.stem.split("-", 1)[1] for f in files if f.parent.name == kind]
+            print(f"{kind}: {len(ops)} responses ({', '.join(sorted(set(ops)))})")
+        print(f"saved to {folder}")
+        return 0
     if args.command == "login":
         print(f"burner @{asyncio.run(login(cfg, args.handle))} is ready")
         return 0

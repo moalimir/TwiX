@@ -6,7 +6,9 @@ Run standalone:  python tests/test_reader.py
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import stat
 import sys
 import tempfile
 from contextlib import AsyncExitStack
@@ -337,6 +339,60 @@ def test_graphql_hosts() -> None:
     assert not reader.GRAPHQL.match("https://evil.example/x.com/i/api/graphql/abc/SearchTimeline")
 
 
+def test_capture_saves_api_responses(tmp_path: Path) -> None:
+    profiles = _profiles(tmp_path / "p", "burner_1")
+    newer = Response("SearchByRawQuery", [1])
+    newer.url = "https://api.x.com/graphql/QpEa/SearchByRawQuery?variables=%7B%7D"
+    timeline = Response("timeline", [2])
+    timeline.url = "https://api.x.com/1.1/flow/timeline.json?count=20"
+    noise = Response("asset")
+    noise.url = "https://abs.twimg.com/x-web/app.js"
+
+    class Raw(Response):  # a body that is not JSON is kept raw; a preflight with no body is skipped
+        def __init__(self, op, raw):
+            super().__init__(op)
+            self.url, self.raw = f"https://api.x.com/1.1/flow/{op}.json", raw
+            del self.body  # the base fake keeps its JSON in an attribute named like the method
+
+        async def json(self):
+            raise ValueError("Response body is not valid JSON")
+
+        async def body(self):
+            return self.raw
+
+    class Browsing(Page):
+        async def content(self):
+            return f"<html>{self.url}</html>"
+
+        async def evaluate(self, script):
+            return ["/Other/status/1", "/x/status/42", "/X/status/42/analytics"]
+
+    page = Browsing({"/search": [[newer, noise, Raw("preflight", b"")]], "/X": [[timeline, Raw("stream", b"\x08\x01")]], "/x/status/42": [[Response("TweetDetail")]]},
+                    handle="burner_1")
+    page.newer = True  # capture works on either app
+
+    async def launch(stack, profile, *, show):
+        assert not show
+        return page
+    folder = asyncio.run(reader.capture({"discovery": {"search_terms": ["ai"]}}, profiles=profiles,
+                                        out=tmp_path / "c", launch=launch, pause=_no_pause))
+    saved = sorted(str(f.relative_to(folder)) for f in folder.rglob("*.json"))
+    assert (folder / "search/page.html").read_text().startswith("<html>https://x.com/search")
+    assert saved == ["post/00-TweetDetail.json", "profile/00-timeline.json", "profile/01-stream.json",
+                     "search/00-SearchByRawQuery.json"]
+    assert json.loads((folder / "profile/01-stream.json").read_text())["raw_base64"] == "CAE="
+    assert json.loads((folder / "search/00-SearchByRawQuery.json").read_text())["body"] == {"items": [1]}
+    assert [v.split("x.com")[1] for v in page.visits][1:] == [
+        "/search?q=ai&src=typed_query&f=live", "/X", "/x/status/42", "/X/followers", "/X/following"]
+    assert not page.listeners and stat.S_IMODE((folder / "post").stat().st_mode) == 0o700
+    for bad in ({"burner": "nobody"}, {"handle": "bad handle"}):
+        try:
+            asyncio.run(reader.capture({}, profiles=profiles, out=tmp_path / "c", launch=launch, **bad))
+            raise AssertionError(bad)
+        except SystemExit:
+            pass
+
+
 def _named(handle: str):
     async def launch(stack, profile, *, show):
         assert show  # sign-in always opens a visible window
@@ -376,7 +432,8 @@ if __name__ == "__main__":
     test_sign_in_wait_polls_past_one_call_limit()
     test_handle_from_profile_link_when_sidebar_collapsed()
     test_graphql_hosts()
-    for test in (test_open_reader_rotation_and_identity, test_login_check_and_health):
+    for test in (test_open_reader_rotation_and_identity, test_login_check_and_health,
+                 test_capture_saves_api_responses):
         with tempfile.TemporaryDirectory() as d:
             test(Path(d))
     print("reader tests passed")
