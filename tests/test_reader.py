@@ -149,6 +149,46 @@ def test_reads_scroll_filter_and_resolve_handles() -> None:
     assert _run(_reader(page).user_by_login("not a handle")) is None
 
 
+def test_new_app_navigates_in_app() -> None:
+    """The new app renders a loaded page's first posts as HTML, so reads navigate inside the app;
+    a post page still loads directly, and a read the app answers from its cache reloads home first."""
+    class NewApp(Page):
+        def __init__(self, routes, cached=()):
+            super().__init__(routes, handle="bob")
+            self.newer, self.inapp, self.cached = True, [], set(cached)
+
+        async def goto(self, url, **kwargs):
+            await super().goto(url, **kwargs)
+            if "/i/status/" in url:  # X redirects to the author's path
+                self.url = url.replace("/i/status/", "/alice/status/")
+
+        async def evaluate(self, script, path):
+            self.inapp.append(path)
+            if path in self.cached:  # served from the app's cache: no request
+                self.cached.discard(path)
+                self.url = "https://x.com" + path
+                return
+            await self.goto("https://x.com" + path)
+
+    search = "/search?q=ai&src=typed_query&f=live"
+    page = NewApp({"/search": [[Response("SearchByRawQuery", [_item(1), _item(2)])]],
+                   "/alice/status/5": [[Response("TweetDetail", [_item(5), _item(6, reply_to=5)])]],
+                   "/i/user/9": [[Response("UserOriginalsTimeline", [_item(3)])]],
+                   "/alice/followers": [[Response("followersQuery", [_item(11)])]]}, cached={"/i/user/9"})
+    rd = _reader(page)
+    assert _run(rd.verify("bob", "me")) == "bob" and rd.newer
+    assert [t.id for t in _run(_all(rd.search("ai", limit=2)))] == [1, 2]
+    assert [t.id for t in _run(_all(rd.tweet_replies(5, limit=5)))] == [6]  # author learned from a load
+    assert [t.id for t in _run(_all(rd.tweet_replies(5, limit=5)))] == [6]  # then remembered
+    assert [t.id for t in _run(_all(rd.user_tweets(9, limit=5)))] == [3]
+    assert [u.id for u in _run(_all(rd.followers(9, limit=5)))] == [11]
+    # each post visit and the cached profile read (retried after a fresh home load) went in-app
+    assert page.inapp == [search, "/alice/status/5", "/alice/status/5", "/i/user/9", "/i/user/9", "/alice/followers"]
+    assert [v.split("x.com")[1] for v in page.visits] == [
+        "/home", search, "/i/status/5", "/home", "/alice/status/5", "/alice/status/5", "/home", "/i/user/9",
+        "/alice/followers"]
+
+
 def test_refusals_map_to_breakers() -> None:
     def fails(routes=None, **page_args):
         try:
@@ -218,10 +258,9 @@ def test_open_reader_rotation_and_identity(tmp_path: Path) -> None:
     assert reader.read_status(profiles / "alice")["status"] == "ok"
     assert reader.burners(profiles)[-1] == "alice"
 
-    # bob gets X's newer layout, which discovery cannot parse: skipped with that reason, carol is used
+    # bob gets X's new web app: used like any burner
     opened = asyncio.run(use({"bob": "bob", "carol": "carol", "_newer": ("bob",)}))
-    assert opened[:3] == [("bob", False), ("bob", "closed"), ("carol", False)]
-    assert reader.read_status(profiles / "bob")["status"].startswith("newer X layout")
+    assert opened[:2] == [("bob", False), ("bob", "closed")] and reader.read_status(profiles / "bob")["status"] == "ok"
 
     for handles, kind, reason in (({}, reader.NoBurner, "burner_unavailable"),
                                   ({"bob": "bob", "_redirect": "https://x.com/account/access"},
@@ -428,6 +467,7 @@ def test_worker_cycle_opens_burner_only_when_running() -> None:
 if __name__ == "__main__":
     test_reads_scroll_filter_and_resolve_handles()
     test_refusals_map_to_breakers()
+    test_new_app_navigates_in_app()
     test_worker_cycle_opens_burner_only_when_running()
     test_sign_in_wait_polls_past_one_call_limit()
     test_handle_from_profile_link_when_sidebar_collapsed()

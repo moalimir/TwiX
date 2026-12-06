@@ -318,8 +318,7 @@ def setup(con, cfg: dict, now: datetime) -> list[dict]:
          "hint": "Opens a TwiX Chrome window. Sign in to the account TwiX posts as; its handle is saved "
                  "when the window closes. Check it any time.", "jobs": ["browser_login", "browser_check"]},
         {"title": "Sign in a discovery burner", "ok": burners["ok"], "detail": burners["detail"],
-         "hint": "A separate, phone-verified account that only reads, never the primary. Discovery reads "
-                 "X's classic page layout only, so use a burner X still shows that layout.",
+         "hint": "A separate, phone-verified account that only reads, never the primary.",
          "jobs": ["burner_login", "burner_check"]},
         {"title": "Choose what to discover", "ok": bool(terms or list_id),
          "detail": f"{len(terms)} search term{'' if len(terms) == 1 else 's'}" + (" and a list" if list_id else ""),

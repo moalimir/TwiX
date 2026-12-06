@@ -228,7 +228,7 @@ Reply targeting waits for a successful lookup. `init_db.py` self-checks the
 schema, upgrades older databases, and is safe to re-run.
 
 The dashboard's **Setup** view walks through these steps with buttons. Discovery reads
-only X's classic page layout, so use a burner that X still shows the classic layout.
+both X's classic page layout and its new web app. Writes still need the classic layout.
 
 ```bash
 python -m services.worker.reader login

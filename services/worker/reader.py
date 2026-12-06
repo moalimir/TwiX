@@ -32,6 +32,7 @@ from urllib.parse import quote, urlsplit
 
 from services.common.config import ROOT, settings
 from services.common.xpage import SEL, SPEC, challenged
+from services.worker.xshape import classic
 
 log = logging.getLogger("twix.worker.reader")
 
@@ -106,6 +107,8 @@ class BrowserReader:
     def __init__(self, page, *, pause=_human_pause, waits=WAITS):
         self.page, self._pause, self._waits = page, pause, waits
         self._names: dict[str, str] = {}  # user ID -> handle, from everything parsed so far
+        self._authors: dict[str, str] = {}  # post ID -> author handle, for the new app's post routes
+        self.newer = False  # X's new web app (set by verify), which needs in-app navigation
 
     # ---- the twscrape-shaped API ----
 
@@ -115,7 +118,7 @@ class BrowserReader:
             yield tweet
 
     async def search(self, q: str, limit: int = -1):
-        for tweet in await self._collect(f"{X}/search?q={quote(q)}&src=typed_query&f=live", ("SearchTimeline",),
+        for tweet in await self._collect(f"{X}/search?q={quote(q)}&src=typed_query&f=live", ("SearchTimeline", "SearchByRawQuery"),
                                          lambda doc: _models().parse_tweets(doc), limit):
             yield tweet
 
@@ -126,33 +129,33 @@ class BrowserReader:
         return users[0] if users else None
 
     async def tweet_details(self, twid: int):
-        tweets = await self._collect(f"{X}/i/status/{int(twid)}", ("TweetDetail",),
+        tweets = await self._collect(await self._post_url(int(twid)), ("TweetDetail",),
                                      lambda doc: [t for t in [_models().parse_tweet(doc, int(twid))] if t], 1)
         return tweets[0] if tweets else None
 
     async def tweet_replies(self, twid: int, limit: int = -1):
         parent = int(twid)
         for tweet in await self._collect(
-                f"{X}/i/status/{parent}", ("TweetDetail",),
+                await self._post_url(parent), ("TweetDetail",),
                 lambda doc: _models().parse_tweets(doc, accept=lambda t: t.inReplyToTweetId == parent), limit):
             yield tweet
 
     async def user_tweets(self, uid: int, limit: int = -1):
-        for tweet in await self._collect(f"{X}/i/user/{int(uid)}", ("UserTweets",),
+        for tweet in await self._collect(f"{X}/i/user/{int(uid)}", ("UserTweets", "UserOriginalsTimeline"),
                                          lambda doc: _models().parse_tweets(doc), limit):
             yield tweet
 
     async def followers(self, uid: int, limit: int = -1):
-        for user in await self._people(uid, "followers", "Followers", limit):
+        for user in await self._people(uid, "followers", ("Followers", "followersQuery"), limit):
             yield user
 
     async def following(self, uid: int, limit: int = -1):
-        for user in await self._people(uid, "following", "Following", limit):
+        for user in await self._people(uid, "following", ("Following", "followingQuery"), limit):
             yield user
 
     # ---- page steps ----
 
-    async def verify(self, expected: str, primary: str, *, classic_only: bool = True) -> str:
+    async def verify(self, expected: str, primary: str) -> str:
         """The signed-in handle, refused unless it is this burner and never the primary."""
         await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
         await self.check_page()
@@ -165,10 +168,7 @@ class BrowserReader:
                            "sign it out (identity isolation)")
         if handle.lower() != expected.lower():
             raise ReadError(f"wrong account: burner profile {expected} is signed in as @{handle}")
-        if classic_only and not await self.page.locator(SEL["classic_layout"]).count():
-            # that layout loads timelines from api.x.com/1.1/flow/timeline.json, which the parsers do not read
-            raise ReadError(f"newer X layout: burner @{handle} gets X's newer page layout, which discovery "
-                            "cannot read yet; use a burner on the classic layout")
+        self.newer = not await self.page.locator(SEL["classic_layout"]).count()
         return handle
 
     async def check_page(self) -> None:
@@ -178,7 +178,7 @@ class BrowserReader:
         if challenged(self.page.url) or await self.page.locator(SEL["challenge"]).count():
             raise ReadError("challenge shown by X to a discovery burner")
 
-    async def _people(self, uid: int, tab: str, op: str, limit: int) -> list:
+    async def _people(self, uid: int, tab: str, ops: tuple[str, ...], limit: int) -> list:
         handle = self._names.get(str(uid))
         if handle is None:
             users = await self._collect(f"{X}/i/user/{int(uid)}", ("UserByRestId", "UserByScreenName"),
@@ -186,10 +186,38 @@ class BrowserReader:
             handle = users[0].username if users else None
         if not handle:
             return []
-        return await self._collect(f"{X}/{handle}/{tab}", (op,), lambda doc: _models().parse_users(doc), limit)
+        return await self._collect(f"{X}/{handle}/{tab}", ops, lambda doc: _models().parse_users(doc), limit)
+
+    async def _post_url(self, twid: int) -> str:
+        """The new app routes a post in-app only under its author's handle (/i/status loads no thread);
+        for a post not seen yet, a load of /i/status redirects to that path."""
+        handle = self._authors.get(str(twid))
+        if not self.newer:
+            return f"{X}/i/status/{twid}"
+        if handle is None:
+            await self._pause(2.0, 6.0)
+            await self.page.goto(f"{X}/i/status/{twid}", wait_until="domcontentloaded", timeout=PAGE_MS)
+            await self.check_page()
+            match = re.fullmatch(r"/(\w{1,15})/status/\d+", urlsplit(self.page.url).path)
+            if not match:
+                raise ReadError(f"post {twid} did not open (deleted, protected, or X changed the page)")
+            handle = self._authors[str(twid)] = match[1]
+            # that load showed the post as HTML only: start a fresh document so the in-app visit fetches
+            await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
+        return f"{X}/{handle}/status/{twid}"
+
+    async def _open(self, url: str) -> None:
+        """Classic app: load the page. New app: navigate inside it as a link click would, because a
+        fresh load renders the first page of posts into HTML and fetches only later pages as JSON."""
+        if self.newer:
+            await self.page.evaluate("(path) => { history.pushState({}, '', path);"
+                                     " dispatchEvent(new PopStateEvent('popstate', {state: {}})); }",
+                                     url.removeprefix(X))
+        else:
+            await self.page.goto(url, wait_until="domcontentloaded", timeout=PAGE_MS)
 
     async def _collect(self, url: str, ops: tuple[str, ...], parse, limit: int) -> list:
-        """Load `url`, parse each `ops` response it fetches, and scroll until `limit` items arrive."""
+        """Open `url`, parse each `ops` response it fetches, and scroll until `limit` items arrive."""
         got, items, ids = [], [], set()
 
         def keep(response) -> None:
@@ -200,8 +228,14 @@ class BrowserReader:
         self.page.on("response", keep)
         try:
             await self._pause(2.0, 6.0)
-            await self.page.goto(url, wait_until="domcontentloaded", timeout=PAGE_MS)
+            await self._open(url)
             await self.check_page()
+            if self.newer and not await self._arrived(lambda: bool(got), self._waits[0]):
+                # the app answered from its cache: a fresh document fetches again
+                await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
+                await self._pause(1.0, 2.5)
+                await self._open(url)
+                await self.check_page()
             used = scrolls = 0
             while await self._arrived(lambda: len(got) > used, self._waits[0 if used == 0 else 1]):
                 while used < len(got):
@@ -237,7 +271,7 @@ class BrowserReader:
             body = await response.json()
         except Exception:
             return {}
-        return body if isinstance(body, dict) else {}
+        return classic(body) if isinstance(body, dict) else {}
 
     async def _arrived(self, ready, seconds: float) -> bool:
         deadline = time.monotonic() + seconds
@@ -251,6 +285,8 @@ class BrowserReader:
         user = item if hasattr(item, "followersCount") else getattr(item, "user", None)
         if user is not None and getattr(user, "username", None):
             self._names[user.id_str] = user.username
+            if user is not item:
+                self._authors[str(item.id)] = user.username
 
 
 def _one_user(doc: dict) -> list:
@@ -442,7 +478,7 @@ async def capture(cfg: dict, burner: str | None = None, handle: str = "X", *, pr
             raise SystemExit(f"burner profile {name} is busy")
         page = await launch(stack, profiles / name, show=False)
         reader = BrowserReader(page, pause=pause)
-        await reader.verify(name, _primary(cfg), classic_only=False)
+        await reader.verify(name, _primary(cfg))
         page.on("response", keep)
         while pages:
             kind, url = pages.pop(0)
