@@ -17,12 +17,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
 
-import asyncio
-
 import browser_adapter
 import browser_service
 import extension_adapter
-import zendriver_page
 from test_executor import REPLY, _execute
 from test_scheduler import CFG, NOW, _add, _con
 
@@ -79,7 +76,7 @@ def test_browser_adapter_helpers() -> None:
 
 def test_browser_engine_settings(tmp_path: Path) -> None:
     on = lambda **browser: {"execution": {"browser": browser}}
-    assert config.browser_engine({}) == "zendriver" and config.browser_engine(on(engine="patchright")) == "patchright"
+    assert config.browser_engine({}) == "pydoll" and config.browser_engine(on(engine="patchright")) == "patchright"
     assert config.browser_engine(on(engine="selenium")) is None
     assert config.browser_cdp_url(on()) is None
     assert config.browser_cdp_url(on(cdp_url="http://127.0.0.1:9222/")) == "http://127.0.0.1:9222"
@@ -99,17 +96,17 @@ def test_browser_engine_settings(tmp_path: Path) -> None:
     except browser_adapter.Stop as exc:
         assert exc.code == browser_adapter.PAUSE
     live = {"discovery": {"primary_handle": "me"}, "execution": {"dry_run": False, "live_without_telegram": True,
-                                                                 "browser": {"engine": "zendriver"}}}
+                                                                 "browser": {"engine": "pydoll"}}}
     with patch.object(health.importlib.util, "find_spec", lambda name: None):
-        assert "zendriver is missing: pip install -r requirements.txt" in health.live_probe(live, False)["detail"]
+        assert "pydoll is missing: pip install -r requirements.txt" in health.live_probe(live, False)["detail"]
     live["execution"]["browser"] = {"cdp_url": "http://10.0.0.2:9222"}
     with patch.object(health.importlib.util, "find_spec", lambda name: object()):
         assert "loopback" in health.live_probe(live, False)["detail"]
 
-    # One browser per profile: Patchright and Zendriver share Chrome; CloakBrowser needs its own.
+    # One browser per profile: Pydoll and Patchright share Chrome; CloakBrowser needs its own.
     profile = tmp_path / "profile"
     browser_adapter.pin_browser(profile, "patchright")
-    browser_adapter.pin_browser(profile, "zendriver")
+    browser_adapter.pin_browser(profile, "pydoll")
     assert (profile / browser_adapter.BROWSER_MARK).read_text().strip() == "chrome"
     legacy = tmp_path / "legacy"
     legacy.mkdir()
@@ -121,11 +118,11 @@ def test_browser_engine_settings(tmp_path: Path) -> None:
         except browser_adapter.Stop as exc:
             assert exc.code == browser_adapter.PAUSE and "new execution.browser.profile_dir" in str(exc)
     assert not (legacy / browser_adapter.BROWSER_MARK).exists()  # a refusal changes nothing
-    browser_adapter.pin_browser(legacy, "zendriver")
+    browser_adapter.pin_browser(legacy, "pydoll")
     assert (legacy / browser_adapter.BROWSER_MARK).read_text().strip() == "chrome"
     browser_adapter.pin_browser(tmp_path / "server", "cloakbrowser")
     try:
-        browser_adapter.pin_browser(tmp_path / "server", "zendriver")
+        browser_adapter.pin_browser(tmp_path / "server", "pydoll")
         raise AssertionError("CloakBrowser profile reused by Chrome")
     except browser_adapter.Stop:
         pass
@@ -146,51 +143,49 @@ def test_browser_engine_settings(tmp_path: Path) -> None:
                 assert exc.code == code, (raised, exc)
 
 
-class FakeTab:
-    """Answers the shim's JS probes from a fixed element box; records native input."""
-
+class FakeLocator:
     def __init__(self, box):
-        self.box, self.events = box, []
+        self.box, self.clicked, self.scrolled = box, False, False
 
-    async def evaluate(self, expression):
-        if "getBoundingClientRect" in expression:
-            return self.box
-        if "getClientRects" in expression:
-            return self.box is not None
-        return self.box is not None if "return !!el" in expression else None
+    def click(self):
+        self.clicked = True
 
-    async def mouse_move(self, x, y):
-        self.events.append(("move", x, y))
+    def scroll_into_view_if_needed(self):
+        self.scrolled = True
 
-    async def mouse_click(self, x, y):
-        self.events.append(("click", x, y))
+    def bounding_box(self):
+        return self.box
 
 
-def test_zendriver_page() -> None:
-    loop = asyncio.new_event_loop()
+def test_humanized_click() -> None:
+    clicks = []
+
+    class Mouse:
+        def click(self, x, y, humanize=False):
+            clicks.append((x, y, humanize))
+
+    pydoll_page = type("Page", (), {"tab": type("Tab", (), {"mouse": Mouse()})()})()
+    button = FakeLocator({"x": 10, "y": 20, "width": 100, "height": 40})
+    browser_adapter.click(pydoll_page, button)
+    (x, y, humanize), = clicks
+    assert humanize and button.scrolled and not button.clicked and 10 < x < 110 and 20 < y < 60
     try:
-        tab = FakeTab([10, 20, 100, 40])
-        page = zendriver_page.Page(loop, tab)
-        button = page.locator("article").first.locator("[data-testid='like']")
-        assert button.chain == ["article", "[data-testid='like']"] and button.count() == 1
-        button.wait_for(timeout=1_000)
-        button.click()
-        (_, mx, my), (kind, x, y) = tab.events
-        assert kind == "click" and (mx, my) == (x, y) and 10 < x < 110 and 20 < y < 60
-        missing = zendriver_page.Page(loop, FakeTab(None)).locator("#gone")
-        assert missing.count() == 0
-        try:
-            missing.wait_for(timeout=300)
-            raise AssertionError("wait_for did not time out")
-        except TimeoutError:
-            pass
-        try:
-            missing.click()
-            raise AssertionError("clicked a missing element")
-        except RuntimeError:
-            pass
-    finally:
-        loop.close()
+        browser_adapter.click(pydoll_page, FakeLocator(None))
+        raise AssertionError("clicked an element with no box")
+    except RuntimeError:
+        pass
+    plain = FakeLocator(None)
+    browser_adapter.click(object(), plain)  # Patchright and CloakBrowser pages click directly
+    assert plain.clicked and len(clicks) == 1
+
+
+def test_keep_open() -> None:
+    impl = lambda: type("Impl", (), {})()
+    existing, ours = impl(), impl()
+    wrap = lambda i: type("Facade", (), {"_impl": i})()
+    context = wrap(type("Ctx", (), {"_pages": [existing, ours]})())
+    browser_adapter.keep_open(context, [wrap(existing)])
+    assert context._impl._pages == [ours]  # only TwiX's own tab closes on disconnect
 
 
 def test_browser_service_helpers(tmp_path: Path) -> None:
@@ -266,7 +261,8 @@ def test_extension_relay(tmp_path: Path) -> None:
 if __name__ == "__main__":
     test_executor_paths_and_codes()
     test_browser_adapter_helpers()
-    test_zendriver_page()
+    test_humanized_click()
+    test_keep_open()
     for test in (test_scheduler_pauses_on_refused_write, test_extension_relay, test_browser_engine_settings,
                  test_browser_service_helpers):
         with tempfile.TemporaryDirectory() as d:

@@ -1,5 +1,5 @@
 {
-  "_note": "X web page hooks shared by scripts/browser_adapter.py (Patchright) and the extension. Unverified against live X: update here when X changes its page.",
+  "_note": "X web page hooks shared by scripts/browser_adapter.py (every engine) and the extension. Unverified against live X: update here when X changes its page.",
   "urls": {
     "home": "https://x.com/home",
     "login": "https://x.com/i/flow/login",

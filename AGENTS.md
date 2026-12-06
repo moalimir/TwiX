@@ -14,7 +14,7 @@ scheduler disposes. One operator, one machine, one SQLite database.
 - `services/operator` — control bot (Telegram) + scheduler/dispatcher. The ONLY
   component that executes writes, through the executor (dry-run default). Live write paths
   (`execution.write_path`): `browser` (default; engine in `execution.browser.engine`:
-  `zendriver` + installed Chrome (default, desktop), `cloakbrowser` (servers, operator's own
+  `pydoll` + installed Chrome (default, desktop), `cloakbrowser` (servers, operator's own
   license key), `patchright` + installed Chrome (fallback)), `extension` (optional on a desktop:
   the TwiX Chrome extension in the operator's own Chrome via the dashboard relay). One browser (Chrome or CloakBrowser) per profile; optional
   always-on browser (`scripts/browser_service.py`, loopback CDP). All unverified against live X.
@@ -55,7 +55,7 @@ with `ls tests/test_*.py`. Run the dashboard JavaScript tests with
 ## Invariants (non-negotiable)
 
 - Identity isolation: reads via twscrape burners, writes only as the primary account
-  (its TwiX Chrome profile or its own Chrome via the extension).
+  (its TwiX browser profile or its own Chrome via the extension).
   Never mix identities.
 - Privilege separation: the LLM writes only SQLite rows; only the scheduler invokes
   the executor.
@@ -91,7 +91,7 @@ the same steps directly.
 ## Conventions
 
 - Python 3.10+. Prefer the standard library. The Python dependencies and their
-  versions are in `requirements.txt`, including Zendriver for the default browser engine.
+  versions are in `requirements.txt`, including Pydoll for the default browser engine.
   Optional browser engines (CloakBrowser, Patchright) are in `requirements-engines.txt`.
   Never bundle the CloakBrowser binary or handle its license key.
   Import heavy or optional dependencies lazily so pure logic stays testable offline.

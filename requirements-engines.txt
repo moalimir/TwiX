@@ -1,4 +1,4 @@
-# Optional TwiX browser engines (execution.browser.engine). The default, zendriver,
+# Optional TwiX browser engines (execution.browser.engine). The default, pydoll,
 # is in requirements.txt. Install the one you switch to:
 #   pip install -r requirements-engines.txt
 # patchright: fallback engine on installed Chrome.

@@ -111,7 +111,7 @@ def live_probe(cfg: dict, telegram: bool) -> dict:
         adapter = "unsupported execution.browser.engine"
     elif path == "browser" and importlib.util.find_spec(browser_engine(cfg)) is None:
         engine = browser_engine(cfg)
-        adapter = f"{engine} is missing: pip install -r requirements{'' if engine == 'zendriver' else '-engines'}.txt"
+        adapter = f"{engine} is missing: pip install -r requirements{'' if engine == 'pydoll' else '-engines'}.txt"
     elif path == "browser" and not _loopback_ok(cfg):
         adapter = "execution.browser.cdp_url must be a loopback address"
     elif path == "extension" and not extension_primary_id(cfg):

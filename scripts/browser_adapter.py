@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TwiX live-write adapter: Patchright drives real Google Chrome on a TwiX-only profile.
+"""TwiX live-write adapter: drives a TwiX-only browser profile with the configured engine.
 
 Usage: browser_adapter.py <action> <target_tweet_id> <target_user_id> <content> [media...]
        browser_adapter.py login | check
@@ -11,8 +11,8 @@ account, page changed). Any other failure: the outcome is unknown and TwiX asks 
 reconciliation.
 
 `execution.browser.engine` picks how the browser is driven; every engine runs the same steps:
-  zendriver    (default) Zendriver drives the installed Google Chrome over raw CDP
-               (scripts/zendriver_page.py).
+  pydoll       (default) Pydoll drives the installed Google Chrome over raw CDP through its
+               Playwright-compatible API; clicks follow human-like curved mouse paths.
   patchright   Patchright drives the installed Google Chrome (channel="chrome"). Fallback.
   cloakbrowser CloakBrowser's patched Chromium through its Playwright wrapper, for servers. The
                operator installs it and keeps their own license key; TwiX never reads the key.
@@ -137,7 +137,7 @@ def guard(page, expected: str | None) -> str:
     if challenged(page.url):
         raise Stop(PAUSE, "challenge shown by X")
     if handle is None:
-        raise Stop(PAUSE, "login required: the TwiX Chrome profile is signed out")
+        raise Stop(PAUSE, "login required: the TwiX browser profile is signed out")
     if expected and handle.lower() != expected.lower():
         raise Stop(PAUSE, f"wrong account: signed in as @{handle}, not @{expected}")
     return handle
@@ -149,6 +149,20 @@ def visible(locator, wait_ms: int = 15_000) -> bool:
         return True
     except Exception:
         return False
+
+
+def click(page, locator) -> None:
+    """Pydoll moves the pointer along a human-like curve; the other engines click directly."""
+    mouse = getattr(getattr(page, "tab", None), "mouse", None)  # only Pydoll pages expose a native tab
+    if mouse is None:
+        locator.click()
+        return
+    locator.scroll_into_view_if_needed()
+    box = locator.bounding_box()
+    if not box or box["width"] <= 0 or box["height"] <= 0:
+        raise RuntimeError("element not clickable")
+    mouse.click(box["x"] + box["width"] * random.uniform(0.35, 0.65),
+                box["y"] + box["height"] * random.uniform(0.35, 0.65), humanize=True)
 
 
 def human_type(page, text: str) -> None:
@@ -167,7 +181,7 @@ def send(page, job: dict) -> str | None:
         time.sleep(1)
     pause()
     with page.expect_response(re.compile(re.escape(SPEC["create_tweet"])), timeout=30_000) as response:
-        button.click()
+        click(page, button)
     try:
         tweet_id = created_id(response.value.json())
     except Exception:
@@ -200,15 +214,15 @@ def act(page, job: dict, expected: str | None) -> dict:
         if action == "follow":
             if following.count():
                 return {"ok": True}
-            follow.click()
+            click(page, follow)
             return {"ok": True} if visible(following, 10_000) else {"error": "follow not confirmed"}
         if follow.count():
             return {"ok": True}
-        following.click()
+        click(page, following)
         confirm = page.locator(SEL["confirm"]).first
         if visible(confirm, 5_000):
             pause(0.4, 1.0)
-            confirm.click()
+            click(page, confirm)
         return {"ok": True} if visible(follow, 10_000) else {"error": "unfollow not confirmed"}
     if action in ("post", "reply"):
         composer = page.locator(SEL["composer"]).first
@@ -222,17 +236,17 @@ def act(page, job: dict, expected: str | None) -> dict:
     if not visible(tweet):
         raise Stop(NOT_SENT, "post not shown (deleted, protected, or page changed)")
     if action == "quote":
-        tweet.locator(SEL["retweet"]).first.click()
+        click(page, tweet.locator(SEL["retweet"]).first)
         option = page.locator(SEL["quote"]).first
         if not visible(option, 5_000):
             page.keyboard.press("Escape")
             raise Stop(PAUSE, "quote option not found (page changed)")
         pause(0.4, 1.0)
-        option.click()
+        click(page, option)
         composer = page.locator(SEL["composer"]).first
         if not visible(composer):
             raise Stop(PAUSE, "quote composer did not open (page changed)")
-        composer.click()
+        click(page, composer)
         human_type(page, job["content"])
         if job["media"]:
             page.locator(SEL["file_input"]).first.set_input_files(job["media"])
@@ -241,7 +255,7 @@ def act(page, job: dict, expected: str | None) -> dict:
     on, done = (SEL["like"], SEL["liked"]) if action == "like" else (SEL["bookmark"], SEL["bookmarked"])
     if tweet.locator(done).count():
         return {"ok": True}
-    tweet.locator(on).first.click()
+    click(page, tweet.locator(on).first)
     return {"ok": True} if visible(tweet.locator(done).first, 10_000) else {"error": f"{action} not confirmed"}
 
 
@@ -272,7 +286,7 @@ def browser_options(cfg: dict) -> tuple[str, str | None]:
 
 
 def pin_browser(profile: Path, engine: str) -> None:
-    """One browser per profile. Patchright and Zendriver share installed Chrome, so they can swap."""
+    """One browser per profile. Pydoll and Patchright share installed Chrome, so they can swap."""
     browser = "cloakbrowser" if engine == "cloakbrowser" else "chrome"
     mark = profile / BROWSER_MARK
     if mark.is_file():
@@ -289,24 +303,38 @@ def pin_browser(profile: Path, engine: str) -> None:
         mark.write_text(browser + "\n")
 
 
-def start_page(stack: ExitStack, engine: str, profile: Path, args: list[str], cdp_url: str | None):
-    if engine == "zendriver":
-        from zendriver_page import open_page
+def keep_open(context, pages: list) -> None:
+    """Stop Pydoll from closing tabs TwiX did not open when it disconnects from the always-on browser.
 
-        return stack.enter_context(open_page(profile, args, cdp_url))
+    shortcut: Pydoll 3.0.1 closes every tab it adopted on disconnect (Playwright leaves them open), and
+    has no public switch, so this drops them from its private page list. Recheck on each Pydoll upgrade;
+    if the attribute is gone this raises before any action, so nothing is sent.
+    """
+    adopted = {id(page._impl) for page in pages}
+    impl = context._impl
+    impl._pages = [page for page in impl._pages if id(page) not in adopted]
+
+
+def start_page(stack: ExitStack, engine: str, profile: Path, args: list[str], cdp_url: str | None):
     if engine == "cloakbrowser" and not cdp_url:
         from cloakbrowser import launch_persistent_context
 
         context = launch_persistent_context(str(profile), headless=False, humanize=True, args=args)
         stack.callback(context.close)
         return context.pages[0] if context.pages else context.new_page()
-    if engine == "patchright":
+    if engine == "pydoll":
+        from pydoll.playwright.sync_api import sync_playwright
+    elif engine == "patchright":
         from patchright.sync_api import sync_playwright
     else:  # attach to the always-on CloakBrowser with the plain Playwright it installs
         from playwright.sync_api import sync_playwright
     playwright = stack.enter_context(sync_playwright())
     if cdp_url:
-        page = playwright.chromium.connect_over_cdp(cdp_url).contexts[0].new_page()
+        context = playwright.chromium.connect_over_cdp(cdp_url).contexts[0]
+        existing = list(context.pages)
+        page = context.new_page()
+        if engine == "pydoll":
+            keep_open(context, existing)
         stack.callback(page.close)
         return page
     context = playwright.chromium.launch_persistent_context(

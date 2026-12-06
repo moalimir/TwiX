@@ -8,7 +8,7 @@ About every execution.browser.keepalive_minutes (jittered) it runs the adapter's
 cookies current. The service never sends anything. It exits non-zero when the browser goes away,
 so launchd or systemd restarts it.
 
-The Chrome engines (patchright, zendriver) start the installed Google Chrome directly, with no
+The Chrome engines (pydoll, patchright) start the installed Google Chrome directly, with no
 automation flags. cloakbrowser starts through its wrapper, which adds its own stealth arguments
 and license handling.
 """

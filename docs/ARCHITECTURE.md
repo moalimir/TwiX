@@ -137,7 +137,7 @@ delivery order and checks.
 - Reports are read-only aggregates over the queue, ledger, audit log, outcomes, candidates, and follower snapshots.
 - Only actions update `last_human_interaction_at`; an open, auto-refreshing tab does not keep the system out of AWAY.
 - Settings: an allow-list of validated keys is written to `config/settings.local.yaml` (gitignored, 0600), which `services.common.config.settings()` deep-merges over `settings.yaml`. `execution.dry_run`, auto-release, and `content.tier1_live_enabled` are not editable there. Long-running services read settings at start.
-- **Run now** starts one-shot discovery and audit passes. The browser sign-in and identity check jobs use the dedicated TwiX Chrome profile. Neither browser job dispatches a queued action.
+- **Run now** starts one-shot discovery and audit passes. The browser sign-in and identity check jobs use the dedicated TwiX browser profile. Neither browser job dispatches a queued action.
 - Discovery sessions use the twscrape CLI helper. The extension uses the numeric primary account ID when claiming work.
 - Private reply previews return the draft to the browser only; nothing reaches the queue, logs, or disk.
 - Health flags a primary handle that is also a discovery burner: acceptable for dry-run tests, never for live writes.
@@ -202,7 +202,7 @@ All engines run the same X steps, identity guard and exit codes in
 
 | Engine | Browser | Driver | Use |
 | --- | --- | --- | --- |
-| `zendriver` (default) | Installed Google Chrome | Zendriver over raw CDP, no Playwright layer | Desktop default (macOS, Windows, Linux desktop). Lighter, with no injected driver scripts. |
+| `pydoll` (default) | Installed Google Chrome | Pydoll over raw CDP, through its Playwright-compatible API | Desktop default (macOS, Windows, Linux desktop). No WebDriver or Playwright driver; clicks follow human-like curved mouse paths. MIT. |
 | `cloakbrowser` | CloakBrowser's patched Chromium | Playwright through the CloakBrowser wrapper | Servers. Its build hides server hardware (software WebGL, missing fonts). Each operator installs it and supplies their own license key; the free key allows one session, which is enough. |
 | `patchright` | Installed Google Chrome | Patchright (patched Playwright) | Fallback on installed Chrome. Open source, no key. |
 
@@ -212,20 +212,24 @@ in the operator's own everyday Chrome with no debugging port at all.
 On a real Mac, Chrome's own fingerprint is genuine, so the Chrome engines
 fake nothing. On a server without a GPU, Chrome still reports a software
 renderer. Real desktop-class hardware fixes that best; `cloakbrowser` is the
-spoofing option for VPS deployments.
+spoofing option for VPS deployments. No engine hides the network: an account
+that reaches X only from datacenter IPs is a reported suspension signal, so a
+server needs a static residential or ISP IP with matching time zone and locale.
 
 Rules that hold for every engine:
 
 - **One browser per profile.** The adapter records which browser built the
   profile (`.twix-browser`: `chrome` or `cloakbrowser`) on first use and pauses
   if the other one is selected. X would otherwise see a new device on the same
-  account. Patchright and Zendriver both drive installed Chrome, so they can
+  account. Pydoll and Patchright both drive installed Chrome, so they can
   swap on one profile. To move between Chrome and CloakBrowser, set a new
   `profile_dir` and sign in again. The scheduler never switches engines or
   write paths automatically.
 - **Visible window.** Every engine runs headed. Servers use Xvfb.
 - **Real input.** Clicks and keys are trusted input events with human-paced
-  pauses. No viewport, user-agent, or header overrides on the Chrome engines.
+  pauses. With Pydoll, clicks move the pointer along a curved path first.
+  CloakBrowser adds its own humanized input when it launches per action.
+  No viewport, user-agent, or header overrides on the Chrome engines.
 - **Identity guard before every action.** A challenge page, a signed-out
   profile, or another account pauses TwiX with nothing sent.
 
@@ -249,6 +253,9 @@ refuse non-loopback addresses. Reach a remote server through an SSH tunnel.
 
 In attach mode, CloakBrowser's wrapper-level humanize does not apply, because
 the adapter connects through plain Playwright. TwiX's own paced input still does.
+Pydoll 3.0.1 closes every tab it adopted when it disconnects; the adapter
+releases the tabs it did not open first (`keep_open`), so the always-on
+browser keeps its session tab. Recheck this on each Pydoll upgrade.
 
 ### 3.6 Auditor (timer)
 
@@ -403,7 +410,7 @@ x-growth-engine/            # repo root (dir: TwiX)
 ├── scripts/
 │   ├── init_db.py           # schema + WAL pragmas + indexes
 │   ├── add_account.py       # discovery account setup
-│   ├── browser_adapter.py   # browser write path: zendriver | cloakbrowser | patchright
+│   ├── browser_adapter.py   # browser write path: pydoll | cloakbrowser | patchright
 │   └── browser_service.py   # optional always-on browser with session keep-alive
 └── deploy/systemd/          # worker, operator, dashboard, auditor, audit timer, browser
 ```
@@ -412,13 +419,13 @@ x-growth-engine/            # repo root (dir: TwiX)
 
 `twscrape` depends on changing X behavior. Test dependency upgrades in a
 throwaway environment and verify discovery before changing a running setup.
-`requirements.txt` pins Zendriver to 0.18.1 for the default engine. The
+`requirements.txt` pins Pydoll (`pydoll-python`) to 3.0.1 for the default engine. The
 optional engines are pinned in `requirements-engines.txt` (CloakBrowser 0.8.0,
 Patchright 1.64.4). Every engine is imported only when selected. The Chrome engines use the separately installed
 Google Chrome. Check identity, confirmation and error handling when any of
 these components changes.
 
-Licensing of the optional engines: Zendriver is AGPL-3.0. CloakBrowser's
+Licensing: Pydoll is MIT and Patchright is Apache-2.0. CloakBrowser's
 wrapper is MIT, but its browser binary is proprietary. It needs a CloakHQ
 license key, checks it with cloakbrowser.dev on every launch, and may not be
 redistributed. TwiX never bundles the binary or a key. Each operator installs

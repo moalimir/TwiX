@@ -22,8 +22,8 @@ COMMANDS = {
     "discovery_only": ("Discovery only (no drafting)", ["-m", "services.worker.main", "--discovery-only", "--once"]),
     "audit": ("Audit pass", ["-m", "services.auditor.main"]),
     # The browser write path's own Chrome profile: sign in by hand once, then check it any time.
-    "browser_login": ("Sign in the primary (TwiX Chrome)", ["scripts/browser_adapter.py", "login"]),
-    "browser_check": ("Check the primary (TwiX Chrome)", ["scripts/browser_adapter.py", "check"]),
+    "browser_login": ("Sign in the primary (TwiX browser)", ["scripts/browser_adapter.py", "login"]),
+    "browser_check": ("Check the primary (TwiX browser)", ["scripts/browser_adapter.py", "check"]),
 }
 PASS_LOCKS = {"discovery": DISCOVERY_LOCK, "discovery_only": DISCOVERY_LOCK, "audit": AUDIT_LOCK}
 _lock = threading.Lock()

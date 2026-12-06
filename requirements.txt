@@ -3,4 +3,4 @@ twscrape==0.21.1
 PyYAML==6.0.2
 httpx==0.28.1
 python-telegram-bot==22.8
-zendriver==0.18.1
+pydoll-python==3.0.1

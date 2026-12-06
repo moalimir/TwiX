@@ -52,7 +52,7 @@ Grounded in the current code:
   review, and dry-run path. Live media posting requires a verified adapter
   that supports X API media upload.
 - The default live adapter drives a dedicated profile through a selectable
-  engine: Zendriver with installed Chrome (default, desktop), CloakBrowser
+  engine: Pydoll with installed Chrome (default, desktop), CloakBrowser
   (servers), or Patchright with installed Chrome (fallback). An optional
   always-on browser service keeps the session alive.
   The Chrome extension is the optional desktop alternative. Both use the scheduler's confirmation contract. Each
@@ -268,10 +268,10 @@ confirms the individually approved post.
 ## Scheduling and browser execution
 
 The scheduler enforces waking hours, cooldowns and ledger caps across adapters.
-The browser adapter runs the selected engine (Zendriver, CloakBrowser, or
+The browser adapter runs the selected engine (Pydoll, CloakBrowser, or
 Patchright) on the dedicated profile, per action or attached to the
 always-on browser service. The extension runs in its assigned Chrome profile.
-Live verification order: Zendriver on macOS (per action, then always-on), the
+Live verification order: Pydoll on macOS (per action, then always-on), the
 extension on macOS, then CloakBrowser on a Linux server under Xvfb. Keep dry
 run on until each passes.
 The supported public pilot still requires a verified X API adapter under FR-E3.

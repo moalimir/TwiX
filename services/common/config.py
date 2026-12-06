@@ -97,13 +97,13 @@ def extension_primary_id(cfg: dict) -> str | None:
     return None
 
 
-BROWSER_ENGINES = ("zendriver", "patchright", "cloakbrowser")  # each is also its Python module name
+BROWSER_ENGINES = ("pydoll", "patchright", "cloakbrowser")  # each is also its Python module name
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 def browser_engine(cfg: dict) -> str | None:
     """The browser write path's engine; None when the setting names an unknown engine."""
-    engine = ((cfg.get("execution") or {}).get("browser") or {}).get("engine") or "zendriver"
+    engine = ((cfg.get("execution") or {}).get("browser") or {}).get("engine") or "pydoll"
     return engine if engine in BROWSER_ENGINES else None
 
 

@@ -58,7 +58,7 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | Layer | Technology | Role |
 | --- | --- | --- |
 | Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
-| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Zendriver (default, desktop), CloakBrowser (servers), or Patchright (fallback), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. The PRD defines a separate supported-API release milestone. |
+| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Pydoll (default, desktop), CloakBrowser (servers), or Patchright (fallback), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. The PRD defines a separate supported-API release milestone. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
 | Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
 | Control plane | Telegram bot + local dashboard | Phone-friendly draft cards with inline controls and operational commands; a loopback desktop console for review, control, reports, and health. |

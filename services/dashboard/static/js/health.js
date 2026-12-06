@@ -65,7 +65,7 @@ async function renderHealth(el) {
     h("div", { class: "card" }, h("div", { class: "card-title" }, h("span", {}, "Health probes"), h("span", { class: "row-end" }, title, run)), box),
     copy,
     h("div", { class: "card" }, h("div", { class: "card-title" }, "Run now"),
-      h("div", { class: "hint" }, "Run discovery, audit, or sign in and check the dedicated TwiX Chrome profile."),
+      h("div", { class: "hint" }, "Run discovery, audit, or sign in and check the dedicated TwiX browser profile."),
       h("div", { id: "jobs", class: "jobs" }, h("div", { class: "empty" }, "Loading…"))));
   pollJobs();
 }

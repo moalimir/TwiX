@@ -106,7 +106,10 @@ are editable under **Settings → Models**.
 | `services/common` | shared config + db helpers |
 | `config/` | `settings.yaml` + prompt files |
 | `scripts/init_db.py` | create `data/state.db` (run first) |
-| `deploy/systemd` | unit files for a Linux host |
+| `scripts/browser_adapter.py` | browser write path: Pydoll (default), CloakBrowser (servers), Patchright (fallback) |
+| `scripts/browser_service.py` | optional always-on browser that keeps the session fresh |
+| `extension/twix-session` | optional Chrome extension write path for your own Chrome |
+| `deploy/systemd`, `deploy/launchd` | service units for Linux; launch agent generator for macOS |
 
 Full docs: [Project overview](docs/PROJECT_OVERVIEW.md) · [PRD](docs/PRD.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) ·
@@ -140,7 +143,7 @@ lands in a log; open it from the checkout with
   to 5 MB), sourced originals, topic drafts, reply help, engage actions, warm-up
   responses, private reply previews, and reconciliation.
 - **Health & runs** shows discovery and audit results. Under **Run now**, the
-  sign-in and check jobs use the dedicated TwiX Chrome profile. The extension token can be copied from Health.
+  sign-in and check jobs use the dedicated TwiX browser profile. The extension token can be copied from Health.
 - **Settings:** about 80 validated settings (discovery, schedule, budgets, gate,
   models, assistant, content, learning, audits). Saves go to
   `config/settings.local.yaml` (gitignored, mode 0600), which overrides
@@ -420,6 +423,11 @@ with `python deploy/launchd/render.py ~/Library/LaunchAgents`. Load each desired
 agent with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.twix.dashboard.plist`,
 substituting the service name. Regenerate the plists if the checkout moves.
 
+The always-on browser (`twix-browser.service`, `local.twix.browser.plist`) is
+optional. Load it only after setting `execution.browser.cdp_url`. On Linux it
+runs under `xvfb-run`, so install Xvfb first (for example `apt install xvfb`)
+along with Google Chrome, or CloakBrowser for the `cloakbrowser` engine.
+
 ## History retention
 
 Set `audit.history_days` to an integer of at least 30 to enable cleanup during
@@ -437,8 +445,8 @@ ledger evidence, active plans and the highest plan ID are retained. Run
   still decides whether anything is sent.
   - `browser` is the default. `execution.browser.engine` picks how it drives the
     dedicated profile:
-    - `zendriver` (default, desktop): `zendriver==0.18.1` from `requirements.txt`
-      and an installed Google Chrome. Zendriver is AGPL-3.0.
+    - `pydoll` (default, desktop): `pydoll-python==3.0.1` from `requirements.txt`
+      and an installed Google Chrome. Clicks follow human-like mouse paths.
     - `cloakbrowser`: CloakBrowser's patched Chromium, for servers without real
       desktop hardware. Install it from `requirements-engines.txt` and set up your
       own CloakHQ license key (`python -m cloakbrowser login`). TwiX never reads
@@ -451,11 +459,11 @@ ledger evidence, active plans and the highest plan ID are retained. Run
     - `patchright` (fallback): `patchright==1.64.4` from `requirements-engines.txt`
       and an installed Google Chrome.
 
-    Patchright and Zendriver share installed Chrome and can swap on one profile.
+    Pydoll and Patchright share installed Chrome and can swap on one profile.
     A profile built by Chrome cannot switch to CloakBrowser, or back: set a new
     `execution.browser.profile_dir` and sign in again.
-    Under **Health → Run now**, **Sign in the primary (TwiX Chrome)** opens the
-    dedicated profile. **Check the primary (TwiX Chrome)** checks its signed-in
+    Under **Health → Run now**, **Sign in the primary (TwiX browser)** opens the
+    dedicated profile. **Check the primary (TwiX browser)** checks its signed-in
     handle against `discovery.primary_handle`. Both jobs can run in dry-run mode.
 
     **Always-on browser (optional).** By default the browser opens for each action.
