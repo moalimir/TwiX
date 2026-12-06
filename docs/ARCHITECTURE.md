@@ -228,7 +228,8 @@ Rules that hold for every engine:
   write paths automatically.
 - **Visible window.** Every engine runs headed. Servers use Xvfb.
 - **Real input.** Clicks and keys are trusted input events with human-paced
-  pauses. With Pydoll, clicks move the pointer along a curved path first.
+  pauses. With Pydoll, clicks move the pointer along a curved path first, wait for the control to stop
+  moving, and press only if it is still the element under the pointer; otherwise nothing is clicked (exit 3).
   CloakBrowser adds its own humanized input when it launches per action.
   No viewport, user-agent, or header overrides with installed Chrome.
 - **Identity guard before every action.** A challenge page, a signed-out

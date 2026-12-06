@@ -178,18 +178,39 @@ def visible(locator, wait_ms: int = 15_000) -> bool:
         return False
 
 
+def settled_box(locator, tries: int = 20) -> dict:
+    """The control's box once two reads 0.25 s apart agree: a post's media loads and pushes it."""
+    box = locator.bounding_box()
+    for _ in range(tries):
+        time.sleep(0.25)
+        again = locator.bounding_box()
+        if box and again and all(abs(box[k] - again[k]) < 1 for k in box):
+            if again["width"] <= 0 or again["height"] <= 0:
+                break
+            return again
+        box = again
+    raise Stop(NOT_SENT, "the control kept moving or has no size; nothing clicked")
+
+
 def click(page, locator) -> None:
-    """Pydoll moves the pointer along a human-like curve; CloakBrowser pages click directly."""
+    """Pydoll moves the pointer along a human-like curve and presses only if the control is still the
+    element under it; otherwise nothing is clicked. CloakBrowser pages click directly (Playwright waits
+    for a stable, unobscured target itself)."""
     mouse = getattr(getattr(page, "tab", None), "mouse", None)  # only Pydoll pages expose a native tab
     if mouse is None:
         locator.click()
         return
     locator.scroll_into_view_if_needed()
-    box = locator.bounding_box()
-    if not box or box["width"] <= 0 or box["height"] <= 0:
-        raise RuntimeError("element not clickable")
-    mouse.click(box["x"] + box["width"] * random.uniform(0.35, 0.65),
-                box["y"] + box["height"] * random.uniform(0.35, 0.65), humanize=True)
+    box = settled_box(locator)
+    x = box["x"] + box["width"] * random.uniform(0.35, 0.65)
+    y = box["y"] + box["height"] * random.uniform(0.35, 0.65)
+    mouse.move(x, y, humanize=True)
+    if not locator.evaluate("(e, [x, y]) => e.contains(document.elementFromPoint(x, y))", [x, y]):
+        raise Stop(NOT_SENT, "the control moved or is covered; nothing clicked")
+    pause(0.05, 0.2)
+    mouse.down()
+    pause(0.04, 0.12)
+    mouse.up()
 
 
 def human_type(page, text: str) -> None:
@@ -212,6 +233,8 @@ def toggle(page, kind: str, button, done) -> dict:
             if kind == "unfollow" and visible(confirm, 5_000):
                 pause(0.4, 1.0)
                 click(page, confirm)
+    except Stop:
+        raise
     except Exception:  # no response seen: fall back to the page state
         return {"ok": True} if visible(done, 5_000) else {"error": f"{kind} not confirmed"}
     if not accepted(response.value):

@@ -136,8 +136,9 @@ def test_browser_engine_settings(tmp_path: Path) -> None:
 
 
 class FakeLocator:
-    def __init__(self, box):
-        self.box, self.clicked, self.scrolled = box, False, False
+    """`boxes` are returned in turn (the last one repeats); `hit` is whether it sits under the pointer."""
+    def __init__(self, *boxes, hit=True):
+        self.boxes, self.hit, self.clicked, self.scrolled = list(boxes), hit, False, False
 
     def click(self):
         self.clicked = True
@@ -146,29 +147,47 @@ class FakeLocator:
         self.scrolled = True
 
     def bounding_box(self):
-        return self.box
+        return self.boxes.pop(0) if len(self.boxes) > 1 else self.boxes[0]
+
+    def evaluate(self, script, arg):
+        assert "elementFromPoint" in script
+        return self.hit
 
 
 def test_humanized_click() -> None:
-    clicks = []
+    """The pointer moves along a curve, then presses only on a settled control still under it."""
+    events = []
 
     class Mouse:
-        def click(self, x, y, humanize=False):
-            clicks.append((x, y, humanize))
+        def move(self, x, y, humanize=False):
+            events.append(("move", x, y, humanize))
+
+        def down(self):
+            events.append(("down",))
+
+        def up(self):
+            events.append(("up",))
 
     pydoll_page = type("Page", (), {"tab": type("Tab", (), {"mouse": Mouse()})()})()
-    button = FakeLocator({"x": 10, "y": 20, "width": 100, "height": 40})
-    browser_adapter.click(pydoll_page, button)
-    (x, y, humanize), = clicks
-    assert humanize and button.scrolled and not button.clicked and 10 < x < 110 and 20 < y < 60
-    try:
-        browser_adapter.click(pydoll_page, FakeLocator(None))
-        raise AssertionError("clicked an element with no box")
-    except RuntimeError:
-        pass
+    still = {"x": 10, "y": 20, "width": 100, "height": 40}
+    moved = {"x": 10, "y": 300, "width": 100, "height": 40}
+    with patch.object(browser_adapter.time, "sleep"), patch.object(browser_adapter, "pause"):
+        button = FakeLocator(still, moved, moved)  # media loads and pushes it once, then it settles
+        browser_adapter.click(pydoll_page, button)
+        (_, x, y, humanize), down, up = events
+        assert humanize and button.scrolled and not button.clicked and 10 < x < 110 and 300 < y < 340
+        assert (down, up) == (("down",), ("up",))
+        for locator, reason in ((FakeLocator(None), "no size"), (FakeLocator(still, hit=False), "covered"),
+                                (FakeLocator(*[dict(still, y=n) for n in range(30)]), "kept moving")):
+            events.clear()
+            try:
+                browser_adapter.click(pydoll_page, locator)
+                raise AssertionError(reason)
+            except browser_adapter.Stop as exc:
+                assert exc.code == browser_adapter.NOT_SENT and not any(e[0] == "down" for e in events), reason
     plain = FakeLocator(None)
     browser_adapter.click(object(), plain)  # CloakBrowser pages click directly
-    assert plain.clicked and len(clicks) == 1
+    assert plain.clicked
 
 
 def test_focus_emulation() -> None:
@@ -268,6 +287,13 @@ def test_writes_confirmed_by_x_response() -> None:
             assert exc.code == browser_adapter.PAUSE and "refused the like" in str(exc)
         assert browser_adapter.toggle(page(None), "like", "button", "done") == {"ok": True}
         assert browser_adapter.toggle(page(None), "like", "button", "not-yet") == {"error": "like not confirmed"}
+    moved = browser_adapter.Stop(browser_adapter.NOT_SENT, "moved")
+    with patch.object(browser_adapter, "click", side_effect=moved):  # nothing pressed: not "unconfirmed"
+        try:
+            browser_adapter.toggle(page(ok), "like", "button", "done")
+            raise AssertionError("stop swallowed")
+        except browser_adapter.Stop as exc:
+            assert exc is moved
 
 
 def test_new_app_hooks_format() -> None:
