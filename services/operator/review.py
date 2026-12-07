@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from math import ceil
 
 from services.common.db import connect
-from services.operator.queue_ops import draft_revision, parse_queue_time
+from services.common.transport import describe
+from services.operator.executor import media_upload_ready
+from services.operator.media import post_paths
+from services.operator.queue_ops import APPROVABLE, HOLDABLE, OPEN, draft_revision, parse_queue_time
 from services.operator.timing import effective_mode, local_time, veto_deadline, waking_hour
 
 log = logging.getLogger("twix.operator.review")
-OPEN = ("PENDING_REVIEW", "HELD", "AUTO_RELEASED")
 CARD_CONTENT_LIMIT = 1800
 
 
@@ -20,7 +22,7 @@ def review_chat_id() -> str | None:
     return os.environ.get("TELEGRAM_CHAT_ID") or None
 
 
-def _runtime(con, cfg, now):
+def release_state(con, cfg, now):
     enabled = con.execute("SELECT auto_release_enabled FROM system_state WHERE id=1").fetchone()[0]
     return bool(enabled), effective_mode(con, now, cfg)
 
@@ -32,13 +34,28 @@ def _timed(row, enabled, mode, cfg):
                  and row["critic_score"] >= cfg.get("gate", {}).get("critic_tier2_threshold_away", 9.0)))
 
 
+def action_label(row):
+    return f"{row['action_type']} with media" if row.get("media_paths") is not None else row["action_type"]
+
+
 def card_text(row, cfg, now, runtime, delivered=None):
-    title = f"#{row['id']} {row['action_type']} · Tier {row['autonomy_tier']} · {row['status']}"
+    title = f"#{row['id']} {action_label(row)} · Tier {row['autonomy_tier']} · {row['status']}"
     if row["action_type"] == "thread":
         title += " · review only"
     if row["injection_flag"]:
         title += " · INJECTION"
     details = []
+    if row.get("source") == "curated" and row["status"] in OPEN:
+        details.append(f"Review by {row['expires_at']}" if row["expires_at"] else "Review deadline unavailable")
+    if row.get("media_paths") is not None:
+        try:
+            paths = post_paths(row["media_paths"], row["action_type"], row["content"])
+        except ValueError:
+            details.append("Media post is invalid or its attachment is unavailable")
+        else:
+            details.append(f"Attachments: {len(paths)}")
+        if not media_upload_ready(cfg):
+            details.append("Live media upload unverified")
     if row["target_tweet_id"]:
         details.append(f"https://x.com/i/status/{row['target_tweet_id']}")
     if row["target_user_id"] and row["action_type"] in ("follow", "unfollow"):
@@ -78,13 +95,14 @@ def controls(row):
         return None
     qid = row["id"]
     buttons = []
-    if (row["action_type"] != "thread" and row["status"] != "AUTO_RELEASED"
+    if (row["action_type"] != "thread" and row["status"] in APPROVABLE
             and len(row["content"] or "") <= CARD_CONTENT_LIMIT):
-        buttons.append(InlineKeyboardButton("Approve", callback_data=f"approve:{qid}:{draft_revision(row['content'])}"))
+        revision = draft_revision(row["content"], row.get("media_paths"))
+        buttons.append(InlineKeyboardButton("Approve", callback_data=f"approve:{qid}:{revision}"))
     if row["content"] is not None:
         buttons.append(InlineKeyboardButton("Edit", callback_data=f"edit:{qid}"))
     options = [InlineKeyboardButton("Drop", callback_data=f"drop:{qid}")]
-    if row["status"] != "HELD":
+    if row["status"] in HOLDABLE:
         options.insert(0, InlineKeyboardButton("Hold", callback_data=f"hold:{qid}"))
     return InlineKeyboardMarkup([buttons, options] if buttons else [options])
 
@@ -105,7 +123,7 @@ def save_receipt(con, qid, chat_id, message_id, timestamp, text, closed=False):
 async def show_card(con, telegram_bot, chat_id, row, cfg, now=None):
     fixed_time = now
     now = now or datetime.now(timezone.utc)
-    text = card_text(row, cfg, now, _runtime(con, cfg, now))
+    text = card_text(row, cfg, now, release_state(con, cfg, now))
     message = await telegram_bot.send_message(chat_id=chat_id, text=text, reply_markup=controls(row))
     delivered = fixed_time or datetime.now(timezone.utc)
     save_receipt(con, row["id"], chat_id, message.message_id, delivered.isoformat(), text,
@@ -134,7 +152,7 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
     fixed_time = now
     now = now or datetime.now(timezone.utc)
     with closing(connect()) as con:
-        runtime = _runtime(con, cfg, now)
+        runtime = release_state(con, cfg, now)
         rows = [dict(row) for row in con.execute(
             """SELECT q.*, c.action_id AS has_receipt, c.message_id, c.delivered_at, c.rendered
                FROM action_queue q LEFT JOIN review_cards c ON c.action_id=q.id AND c.chat_id=?
@@ -180,10 +198,10 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
                                    WHERE action_id=? AND chat_id=? AND message_id=?""",
                                 (text, int(row["status"] not in OPEN), row["id"], chat_id, row["message_id"]))
             except Exception as exc:
-                log.warning("Review delivery for #%s failed (%s)", row["id"], type(exc).__name__)
+                log.warning("Review delivery for #%s failed (%s)", row["id"], describe(exc))
         if digest:
             lines = [f"Morning digest · {len(digest)} drafts"]
-            lines.extend(f"#{row['id']} {row['action_type']} · {(row['content'] or '')[:64]}" for row in digest[:15])
+            lines.extend(f"#{row['id']} {action_label(row)} · {(row['content'] or '')[:64]}" for row in digest[:15])
             lines.append("Use /queue to browse drafts or /queue <id> to open one.")
             await app.bot.send_message(chat_id=chat_id, text="\n".join(lines))
             with con:

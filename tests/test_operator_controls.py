@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import init_db
-from services.operator import queue_ops
+from services.operator import controls, queue_ops
 
 
 def test_schedule_and_expiry(tmp_path: Path) -> None:
@@ -57,7 +57,48 @@ def test_mode_guard(tmp_path: Path) -> None:
     con.close()
 
 
+def test_shared_controls(tmp_path: Path) -> None:
+    assert [controls.queue_id(v) for v in ("7", 7, "0", 0, True, "-1", "1" * 20, "７", 2**63)] == [7, 7] + [None] * 7
+    assert controls.x_id("1900000000000000001") == "1900000000000000001"
+    assert controls.x_id("1" * 21) is None and controls.x_id(12) is None
+    assert controls.parse_mode("away") == "AWAY" and controls.parse_mode("PAUSED") is None
+
+    db = tmp_path / "state.db"
+    init_db.init(db)
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    cfg = {"execution": {"dry_run": True}}
+    for bad in ((None, "sent"), ("1", "maybe"), ("1", "unsent", "123")):
+        try:
+            controls.reconcile(con, *bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted reconcile {bad!r}")
+    assert controls.set_mode(con, "away") == (True, "Mode AWAY")
+    try:
+        controls.set_mode(con, "PAUSED")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("set_mode accepted PAUSED")
+
+    qid = con.execute("INSERT INTO action_queue (action_type, autonomy_tier, status) "
+                      "VALUES ('like', 1, 'EXECUTION_UNKNOWN')").lastrowid
+    con.commit()
+    assert controls.killswitch(con) == f"PAUSED. New dispatches are blocked. Action #{qid} awaits reconciliation."
+    assert controls.resume(con, cfg) == (False, "Resolve the uncertain action before resuming.")
+    assert controls.reconcile(con, str(qid), "unsent") == (True, f"#{qid} recorded as unsent. Resume when ready.")
+    assert controls.reconcile(con, qid, "unsent")[0] is False
+    assert controls.resume(con, cfg) == (True, "resumed (ACTIVE)")
+    assert controls.pause(con) == "PAUSED"
+    assert tuple(con.execute("SELECT mode, breaker_reason FROM system_state").fetchone()) == ("PAUSED", "manual_pause")
+    con.close()
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as path:
+        test_shared_controls(Path(path))
     with tempfile.TemporaryDirectory() as path:
         test_schedule_and_expiry(Path(path))
     with tempfile.TemporaryDirectory() as path:

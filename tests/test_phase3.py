@@ -140,6 +140,15 @@ def test_telegram_review_dry_run(tmp_path):
         await bot.cmd_status(update, context)
         assert "Dispatch dry run" in messages[-1][0]
         assert "12 writes" in messages[-1][0] and "visibility visible" in messages[-1][0]
+        cfg["discovery"] = {"primary_handle": "primary"}
+        cfg["candidates"] = {"follower_band": [300, 15000]}
+        await bot.cmd_status(update, context)
+        assert "awaits the first primary follower count" in messages[-1][0]
+        for count in (14, 15):
+            with closing(connect()) as con, con:
+                con.execute("UPDATE system_state SET primary_follower_count=? WHERE id=1", (count,))
+            await bot.cmd_status(update, context)
+            assert ("/draft_public" in messages[-1][0]) == (count == 14)
 
         await bot.cmd_killswitch(update, context)
         with closing(connect()) as con:
@@ -283,6 +292,12 @@ def test_relationships_need_confirmed_warmup_and_review(tmp_path):
         assert tuple(unfollow)[1:] == ("PENDING_REVIEW", 3)
         assert queue_ops.approve(con, unfollow["id"])
         assert scheduler.dispatch_one(con, cfg, fake_confirmed, now)["id"] == unfollow["id"]
+        # a follower who already follows us needs no warm-up before a follow-back
+        with con:
+            con.execute("INSERT INTO candidates (user_id,fit_score,follows_us_at) VALUES ('8',0.5,?)", (now.isoformat(),))
+        back = queue_ops.enqueue_relationship(con, "follow", "8", source="followback", status="APPROVED")
+        assert con.execute("SELECT strategy FROM action_queue WHERE id=?", (back,)).fetchone()[0] is None
+        assert scheduler.dispatch_one(con, cfg, fake_confirmed, now)["id"] == back
 
 
 if __name__ == "__main__":

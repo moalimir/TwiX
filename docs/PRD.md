@@ -30,7 +30,7 @@ Growing a credible X account in any chosen domain rewards early, substantive eng
 
 - Not a mass-engagement or follow-churn tool.
 - Private-message assistance is draft-only. Automated DMs, inbox polling, and unsolicited outreach are out of scope.
-- The local drafting and review workflow needs no paid X API tier. Automated public publishing requires a supported X API path and a separate release decision.
+- TwiX uses no official X API. Live publishing runs through the browser path as the primary account (Pydoll by default), after a live check of each path.
 - No multi-account management.
 - No guarantee of follower growth targets — the product optimizes *quality and safety of engagement*, not vanity metrics.
 
@@ -44,14 +44,14 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-D1** Poll a private X List of 40–80 relevant accounts (researchers, builders, commentators — whoever defines the chosen domain) every 20–30 minutes (jittered) via burner sessions.
 - **FR-D2** Run narrow keyword searches (operator-defined keywords for the chosen domain) filtered to English, non-reply originals with early traction.
 - **FR-D3** For posts under 45 minutes old passing velocity thresholds, fetch the author bio and top 5 existing replies into context.
-- **FR-D4** Harvest active commenters from mid-tier threads in the domain as follow candidates; record follower count, following/follower ratio, and recent posting dates. Size reply/follow targets relative to the account's own current follower count (≈2–20×), recomputed as it grows, not a fixed absolute band.
+- **FR-D4** Harvest active commenters from relevant threads as follow candidates. Record follower count, following/follower ratio and recent posting dates. The target design sizes reply and follow prospects relative to the primary's current follower count (about 2–20×). The current worker applies the multiplier to reply targets and uses a separate configurable `candidates.follow_band` for follow prospects.
 - **FR-D5** Discovery performs **zero outbound writes**. Read-only, burner identities only.
 
 ### 5.2 Intelligence and quality gate (FR-I)
 - **FR-I1** Score candidate posts by freshness, reply/bookmark velocity, and domain relevance; discard posts older than 45 minutes.
 - **FR-I2** Draft 2–3 concise technical angles (edge case, concrete comparison, second-order implication) in the operator's voice using 3–5 few-shot samples, or return `SKIP`.
 - **FR-I3 — Injection screen (required).** Before drafting, treat all scraped thread text as untrusted and fence it. After drafting, reject any draft that (a) echoes instructions found in the source, (b) is off-topic relative to the parent post, or (c) contains content not grounded in the thread. Flag on `action_queue.injection_flag`.
-- **FR-I4 — Stage 1 deterministic linter.** Reject drafts that violate length bounds (40–240 chars for replies), contain banned bot openers, emojis, exclamation marks, hashtags, ≥2 `@mentions`, or exceed a 0.78 cosine similarity against the parent post or existing replies (local embeddings). Also reject external links in original posts (move them to a follow-up reply or the bio, since links are deboosted).
+- **FR-I4 — Stage 1 deterministic linter.** Reject drafts that violate length bounds (40–240 chars for replies), contain banned bot openers, emojis, exclamation marks, hashtags, ≥2 `@mentions`, or exceed a 0.78 cosine similarity against the parent post or existing replies (local embeddings). The linter can reject links in original draft bodies. Sourced originals include the operator's citation within the length limit and recheck numeric claims after edits.
 - **FR-I5 — Stage 2 independent critic (optional, config-gated).** Separate evaluator grades technical specificity, novelty, human cadence, and factual grounding 1–10. Mapping: ≥8.5 (≥9.0 in AWAY) → Tier 2 eligible; 7.0–8.4 → Tier 3; <7.0 → discard + log. When disabled, all drafts default to Tier 3 (human-only).
 - **FR-I6** The intelligence layer holds no X credentials and no write tools. It only writes proposal rows into `state.db`.
 - **FR-I7 — Cross-time self-dedup.** Also reject drafts above the cosine threshold against the operator's own recent executed posts/replies (from `execution_ledger` content), preventing repeated takes across different threads.
@@ -59,20 +59,21 @@ Single operator, technically capable, running the system on their own hardware a
 - **FR-I9 — Algorithm-aware scoring.** Score each draft with a locally vendored copy of X's open-source ranker (`xai-org/x-algorithm`) and prefer the top-predicted candidate. Weights come versioned from the repo and are re-pulled on update; never hardcode blog-reported numbers. Store the predicted score in `action_queue.algo_score`.
 - **FR-I10 — Negative-signal gate.** Estimate block / mute / report / "show less" risk for a draft and drop high-risk ones — these signals cut account-wide reach, not just the single post. Record the risk in `linter_flags`.
 - **FR-I11 — Author-engagement bias.** Prefer replies that invite the original author to respond (an author-engaged reply is the highest-weight signal) and that create curiosity driving profile visits (tracked in `outcomes.profile_visits`).
-- **FR-I12 — Difficult replies (planned).** On demand, analyze one operator-selected conversation using a harness and bounded context. Identify a useful angle and its evidence before drafting. Return a draft, a clarifying question, or a recommendation to skip. The harness receives no X credentials, authenticated browser access, or write tools.
-- **FR-I13 — Private reply drafting (planned).** Accept only an operator-supplied inbound excerpt and the necessary context. Use local inference and a local preview. Keep the excerpt and response out of Telegram, logs, and durable state. The operator sends the final message manually.
+- **FR-I12 — Difficult replies.** On demand, analyze one operator-selected conversation using bounded context. Return a draft with evidence, a clarifying question, or a recommendation to skip. The drafting model receives no X credentials, authenticated browser access, or write tools.
+- **FR-I13 — Private reply drafting.** Accept an operator-supplied inbound excerpt and goal at hidden prompts. Use local inference by default; `llm.private_replies_hosted` opts into the configured hosted provider. Preview in the terminal or the local dashboard. Keep the excerpt and response out of Telegram, logs, and durable state. The operator sends the final message manually.
 
 ### 5.3 Control plane (FR-C)
 - **FR-C1** Push a formatted draft card per `PENDING_REVIEW` item with inline controls: **Approve Now**, **Edit**, **Hold**, **Drop**. Tier 2 cards show a countdown to auto-release.
 - **FR-C2** Support commands: `/mode away`, `/mode active`, `/pause`, `/resume`, `/status` (remaining 24h caps, queue depth, last audit result, active breaker).
 - **FR-C3 — Inactivity detector.** If no human command or tap for 24h, switch to AWAY: cut caps ~40–50%, raise auto-release threshold to 9.0, pause follows.
 - **FR-C4** Every operator action updates `system_state.last_human_interaction_at`.
-- **FR-C5 — Content input.** The operator submits original content via the bot: `/post <text>` queues a Tier 3 original (`source=manual`); `/schedule <when> <text>` sets `scheduled_for`; `/draft <topic>` triggers ideation drafting (FR-I8); `/queue` lists pending items.
+- **FR-C5 — Content input.** `/post <text>` queues a Tier 3 original (`source=manual`), `/schedule <when> <text>` sets `scheduled_for`, and `/draft <topic>` triggers local ideation (FR-I8). `/draft_public <URL> <excerpt>` grounds a new original in operator-supplied public material. `/queue` lists pending items.
 - **FR-C6 — Evergreen buffer.** Pre-approved originals (`source=manual`, no `scheduled_for`) are held in the queue and dripped by the scheduler during low-discovery windows to keep cadence natural.
 - **FR-C7 — Stats.** `/stats` reports 14-day follow-back %, reply→engagement rate, net follower delta, and actions spent (serves G8).
 - **FR-C8 — Morning digest.** Optionally batch the overnight queue into one digest message to swipe through, instead of N separate cards.
 - **FR-C9 — Kill-switch.** `/killswitch` sets `system_state=PAUSED` immediately, a hard stop independent of the automatic breakers.
-- **FR-C10 — Difficult public reply intake (planned).** Start with a local command. Add a Telegram command for a selected public post after the gate integration is verified. Reuse the existing review cards and revision checks.
+- **FR-C10 — Difficult public reply intake.** The opt-in `/reply_help <post ID>` command queues an eligible public reply through the existing gate and Tier 3 cards, with revision checks and the standard reply expiry.
+- **FR-C11 — Desktop console.** An optional loopback dashboard offers every control-plane action above, plus reports, health probes, validated settings, one-shot discovery and audit runs, and the discovery session. It changes queue and state rows only and never dispatches.
 
 ### 5.4 Autonomy tiers (FR-A)
 - **FR-A1 — Background processing.** Routine discovery and scoring can run unattended. Keep the existing live Tier 1 reaction path disabled for this rollout.
@@ -83,10 +84,11 @@ Single operator, technically capable, running the system on their own hardware a
 ### 5.5 Execution (FR-E)
 - **FR-E1** A deterministic scheduler is the sole component authorized to invoke the configured live adapter. The harness supplies proposals only.
 - **FR-E2** On each jittered tick the scheduler: checks `system_state` (exit if PAUSED); expires overdue `PENDING_REVIEW` items; promotes eligible Tier 2 items past `auto_release_at`; skips items whose `scheduled_for` is in the future; verifies rolling 24h caps from `execution_ledger`; pops **at most one** ready action; executes it live, or in dry-run logs the intended action to `audit_log` without a browser write; enforces a randomized 3–12 min cooldown.
-- **FR-E3** The live rollout requires a supported X API adapter that verifies the publishing identity and keeps it separate from discovery. Manual sending in X remains available. The existing browser adapter interface is an unverified scaffold and outside this rollout.
+- **FR-E3** Live writes run through the browser adapter as the primary account, with two engines — Pydoll on installed Chrome (default) and CloakBrowser for servers — or through the Chrome extension on a desktop. TwiX uses no official X API. The adapter confirms the signed-in handle before every action and keeps the publishing identity separate from discovery. Manual sending in X remains available. Both paths have offline coverage; each goes live after the live check in the [implementation plan](IMPLEMENTATION_PLAN.md#rollout-implementation--live-check--finalization).
 - **FR-E4** Every executed write appends an immutable row to `execution_ledger` with the resulting tweet ID.
 - **FR-E5** Caps are enforced from the ledger (source of truth), never from an in-process counter.
 - **FR-E6 — Triggered warm-up.** Do not queue a follow on a fixed timer. Require a prior warm-up interaction (reply or like) AND a positive response from the target (they liked or replied); only then queue the follow.
+  The current worker also proposes reciprocal follows for qualifying accounts already following the primary. That path skips the warm-up and defaults to human review. Its optional `followback.auto_approve` setting can mark Tier 3 rows approved without an individual review, outside the FR-A4 pilot criteria.
 - **FR-E7 — Golden-hour scheduling.** Prefer posting original content when the operator's own audience is most active (derived from historical engagement timing), within waking hours.
 - **FR-E8 — Dry-run.** A config flag runs execution in dry-run: intended actions are logged to `audit_log` (`kind=dry_run`), never sent and never written to `execution_ledger`. The queue item moves to a terminal `DRY_RUN` status so it is not re-dispatched. This is the day-0 default.
 - **FR-E9 — Strategy portfolio + bandit.** Maintain several growth plays (early-reply-to-mid-tier, author-directed question, quote-amplify, question-post, thread, warm-then-follow). Tag each action with `action_queue.strategy`. A multi-armed bandit over `outcomes` shifts daily budget toward what converts for this account/niche (explore/exploit), always bounded by the hard caps.
@@ -135,7 +137,7 @@ All caps are **hard ceilings** enforced against `execution_ledger`. Exceeding th
 
 1. **Foundation, discovery, and Telegram.** The first live keyword cycle and a Telegram approval-to-dry-run action passed. Finish the soak, session recovery, and repeatable service startup.
 2. **Routine drafting.** Choose a suitable model and calibrate the existing quality gate against operator ratings (AC-2).
-3. **Difficult replies.** Deliver the local harness workflow, integrate public replies into Tier 3 review, then validate private drafting with redacted examples (AC-5). This work can proceed in dry-run.
+3. **Difficult replies.** The local preview and public Tier 3 queue pass offline tests. Validate editorial quality and effort on real public posts and redacted private examples (AC-5).
 4. **Optional live dispatch.** Verify a supported adapter, account identity, auditor health, reconciliation, and the kill switch. Run the approved Tier 3 pilot (AC-4). Timed veto and the bandit remain separate opt-ins.
 
 See the [implementation plan](IMPLEMENTATION_PLAN.md) for the work breakdown,
@@ -144,7 +146,6 @@ test cases, and release criteria.
 ## 10. Open questions
 
 - Which provider can enforce the required isolation and reliably return bounded JSON for difficult replies?
-- Which public action types can use an approved X API path, and which should stay manual?
 - Critic model choice: local (Ollama) for cost/privacy vs. hosted (OpenRouter) for judgment quality.
 - Few-shot corpus size and refresh cadence for the operator's voice.
 - Re-evaluate the vendored scorer against operator ratings before giving it more weight in selection.

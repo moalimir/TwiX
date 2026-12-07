@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from services.common.transport import describe
 from services.intelligence import llm
 
 log = logging.getLogger("twix.intelligence.drafter")
@@ -20,13 +21,15 @@ class Draft:
     parts: tuple[str, ...]
 
 
-def _load(name: str) -> str:
+def load_prompt(name: str) -> str:
     return (PROMPTS / name).read_text(encoding="utf-8")
 
 
 def thread_data(row: dict) -> dict:
     if row.get("source") == "ideation":
         return {"seed": row.get("text") or ""}
+    if row.get("source") == "sourced":
+        return {"source_url": row["source_url"], "excerpt": row["text"]}
     replies = row.get("top_replies") or []
     if isinstance(replies, str):
         replies = json.loads(replies)
@@ -47,7 +50,7 @@ def fenced_data(label: str, value: object) -> str:
     return f"{label}\n<<<THREAD\n{data}\nTHREAD>>>"
 
 
-def _examples(markdown: str) -> list[str]:
+def quoted_examples(markdown: str) -> list[str]:
     examples = []
     markdown = re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL)
     for block in re.findall(r"^>.*(?:\n>.*)*", markdown, flags=re.MULTILINE):
@@ -59,14 +62,14 @@ def _examples(markdown: str) -> list[str]:
 
 def build_prompt(row: dict) -> str | None:
     try:
-        samples = _examples(_load("persona_examples.md"))[:5]
+        samples = quoted_examples(load_prompt("persona_examples.md"))[:5]
         if len(samples) < 3:
             log.warning("draft skipped: add at least three distinct operator samples as "
                         "Markdown blockquotes in config/prompts/persona_examples.md")
             return None
         learned = PROMPTS / "persona_learned.md"
         if len(samples) < 5 and learned.is_file():
-            for sample in _examples(_load("persona_learned.md")):
+            for sample in quoted_examples(load_prompt("persona_learned.md")):
                 if sample not in samples:
                     samples.append(sample)
                 if len(samples) == 5:
@@ -74,10 +77,14 @@ def build_prompt(row: dict) -> str | None:
         source = thread_data(row)
     except (OSError, ValueError) as exc:
         log.warning("draft skipped: could not read voice samples or conversation (%s)",
-                    type(exc).__name__)
+                    describe(exc))
         return None
-    ideation = row.get("source") == "ideation"
-    task = ("Expand the operator seed into post or thread candidates." if ideation else
+    kind = row.get("source")
+    task = ("Expand the operator seed into post or thread candidates." if kind == "ideation" else
+            "Draft standalone post candidates based on the public excerpt. Use only its factual claims. "
+            "Copy any numeric claims verbatim. Omit links from the draft body; TwiX attaches the citation."
+            if kind == "sourced" else
+            "Draft quote candidates that add the operator's take to the post." if kind == "curated" else
             "Draft reply or quote candidates for the parent post.")
     return "\n\n".join((task, fenced_data("Source", source),
                         fenced_data("Voice samples (style only)", samples)))
@@ -93,7 +100,10 @@ def parse_candidates(text: str | None, max_candidates: int = 3, *,
         return []
     if not isinstance(items, list) or len(items) < 2:
         return []
-    allowed = ("post", "thread") if source == "ideation" else ("reply", "quote")
+    allowed = (("post", "thread") if source == "ideation"
+               else ("post",) if source == "sourced"
+               else ("quote",) if source == "curated"
+               else ("reply", "quote"))
     candidates = []
     for item in items[:3]:
         if not isinstance(item, dict) or item.keys() != {"action_type", "parts"}:
@@ -120,7 +130,12 @@ def draft(row: dict, cfg: dict) -> list[Draft]:
     prompt = build_prompt(row)
     if prompt is None:
         return []
-    out = llm.complete(prompt, cfg, system=_load("drafter.md"))
+    # Overlay the matching voice profile when present (post voice for originals, Sharp Peer for replies/quotes).
+    system = load_prompt("drafter.md")
+    voice = PROMPTS / ("post_voice.md" if row.get("source") in ("ideation", "sourced") else "sharp_peer.md")
+    if voice.is_file():
+        system = system + "\n\n" + voice.read_text(encoding="utf-8")
+    out = llm.complete(prompt, cfg, system=system, task="draft")
     candidates = parse_candidates(out, cfg.get("llm", {}).get("max_candidates", 3),
                                   source=row.get("source", "discovered"))
     if out is not None and out.strip() != "SKIP" and not candidates:

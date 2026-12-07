@@ -5,7 +5,8 @@ import asyncio
 import logging
 import os
 import sys
-from contextlib import redirect_stderr
+import tempfile
+from contextlib import closing, redirect_stderr
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace as Obj
@@ -35,6 +36,25 @@ def test_live_requires_complete_telegram_configuration():
                     raise AssertionError("Incomplete Telegram configuration allowed live startup")
         build.assert_not_called()
         scheduler.assert_not_awaited()
+
+
+def test_dashboard_only_live_needs_explicit_opt_in():
+    with (patch.object(bot, "build_app") as build,
+          patch.object(main, "scheduler_loop", new_callable=AsyncMock) as scheduler):
+        for env, flag, allowed in ((("", ""), True, True), (("", "7"), True, True), (("", ""), "true", False),
+                                   (("", ""), False, False), ((TOKEN, ""), True, False)):
+            cfg = {"execution": {"dry_run": False, "live_without_telegram": flag}}
+            with (patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": env[0], "TELEGRAM_CHAT_ID": env[1]}),
+                  patch.object(main, "settings", return_value=cfg)):
+                try:
+                    asyncio.run(main.run())
+                except SystemExit:
+                    assert not allowed, (env, flag)
+                else:
+                    assert allowed, (env, flag)
+                    scheduler.assert_awaited_once_with(cfg)
+            scheduler.reset_mock()
+        build.assert_not_called()
 
 
 def test_headless_scheduler_needs_explicit_false_for_live():
@@ -123,8 +143,97 @@ def test_operator_commands_require_the_private_chat_and_its_sender():
             update = Obj(effective_chat=chat, effective_user=sender)
             asyncio.run(bot.cmd_pause(update, None))
             asyncio.run(bot.on_button(update, None))
+            asyncio.run(bot.on_plan_button(update, None))
         connect.assert_not_called()
         assert bot._authed(Obj(effective_chat=Obj(id=7, type="private"), effective_user=Obj(id=7)))
+
+
+def test_stop_commands_run_while_plan_waits_for_draft_lock(tmp_path):
+    from telegram import Update
+    from telegram.request import BaseRequest
+    from test_phase3 import _con, _connector
+
+    async def run(command, plan_action):
+        acknowledged = asyncio.Event()
+        stopped = asyncio.Event()
+        edited = asyncio.Event()
+
+        async def post(_request, url, **kwargs):
+            method = url.rsplit("/", 1)[-1]
+            if method == "getMe":
+                return {"id": 42, "first_name": "Test", "is_bot": True, "username": "test_bot"}
+            if method == "answerCallbackQuery":
+                acknowledged.set()
+            elif method == "sendMessage":
+                stopped.set()
+                return message
+            else:
+                assert method == "editMessageText"
+                edited.set()
+            return True
+
+        chat = {"id": 7, "type": "private"}
+        user = {"id": 7, "is_bot": False, "first_name": "Operator"}
+        message = {"message_id": 1, "date": 1, "chat": chat, "from": user}
+        callback = {"id": "1", "from": user, "chat_instance": "1", "message": message,
+                    "data": f"plan:{plan_action}:1"}
+        text = f"/{command}"
+        stop = {**message, "text": text, "entities": [{"type": "bot_command", "offset": 0, "length": len(text)}]}
+        app = bot.build_app({})
+        with patch.object(BaseRequest, "post", post):
+            async with app:
+                await app.start()
+                try:
+                    async with app.bot_data["draft_lock"]:
+                        await app.update_queue.put(Update.de_json({"update_id": 1, "callback_query": callback}, app.bot))
+                        await asyncio.wait_for(acknowledged.wait(), 2)
+                        await app.update_queue.put(Update.de_json({"update_id": 2, "message": stop}, app.bot))
+                        await asyncio.wait_for(stopped.wait(), 2)
+                        if plan_action == "cancel":
+                            await asyncio.wait_for(edited.wait(), 2)
+                        with closing(connect()) as con:
+                            assert con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "PAUSED"
+                            status = con.execute("SELECT status FROM command_plans WHERE id=1").fetchone()[0]
+                            assert status == ("CANCELLED" if plan_action == "cancel" else "PROPOSED")
+                finally:
+                    await app.stop()
+
+    connect = _connector(tmp_path)
+    with (patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "7"}),
+          patch.object(bot, "connect", side_effect=connect)):
+        for command, plan_action in (("killswitch", "run"), ("pause", "cancel")):
+            with closing(_con(tmp_path)) as con, con:
+                con.execute("UPDATE system_state SET mode='ACTIVE' WHERE id=1")
+                con.execute("INSERT OR REPLACE INTO command_plans(id, source, request, status) "
+                            "VALUES (1, 'telegram', 'test plan', 'PROPOSED')")
+            asyncio.run(run(command, plan_action))
+
+
+def test_high_risk_plan_requires_second_button(tmp_path):
+    from test_phase3 import _con, _connector
+    with closing(_con(tmp_path)) as con, con:
+        con.execute("""INSERT INTO command_plans(source,request,status,steps)
+            VALUES ('telegram','pause','PROPOSED','[{"command":"pause","args":{},"risk":"high"}]')""")
+
+    async def run():
+        query = Obj(data="plan:run:1", message=Obj(reply_markup=None), answer=AsyncMock(), edit_message_text=AsyncMock())
+        update = Obj(callback_query=query, effective_chat=Obj(id=7, type="private"), effective_user=Obj(id=7))
+        context = Obj(application=Obj(bot_data={"cfg": {}, "draft_lock": asyncio.Lock()}))
+        await bot.on_plan_button(update, context)
+        markup = query.edit_message_text.await_args.kwargs["reply_markup"]
+        assert markup.inline_keyboard[0][0].callback_data == "plan:confirm:1"
+        query.data = "plan:confirm:1"
+        await bot.on_plan_button(update, context)
+        with closing(connect()) as con:
+            assert con.execute("SELECT status FROM command_plans").fetchone()[0] == "PROPOSED"
+        query.message.reply_markup = markup
+        await bot.on_plan_button(update, context)
+        with closing(connect()) as con:
+            assert con.execute("SELECT status FROM command_plans").fetchone()[0] == "DONE"
+
+    connect = _connector(tmp_path)
+    with patch.object(bot, "connect", side_effect=connect), patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "7"}):
+        asyncio.run(run())
 
 
 def test_operator_logs_hide_transport_urls_and_exception_tokens():
@@ -153,15 +262,20 @@ def test_operator_logs_hide_transport_urls_and_exception_tokens():
     text = output.getvalue()
     assert TOKEN not in text and "HTTP request" not in text and "HTTP connection" not in text
     assert "Telegram library failure" in text and "bot[redacted]/getUpdates" in text
-    assert "Telegram polling failed (OSError)" in text
-    assert "Telegram update handler failed (OSError)" in text
+    assert "Telegram polling failed (OSError at test_operator_startup.py:" in text
+    assert "Telegram update handler failed (OSError at test_operator_startup.py:" in text
     assert "scheduler running" in text
 
 
 if __name__ == "__main__":
     test_live_requires_complete_telegram_configuration()
+    test_dashboard_only_live_needs_explicit_opt_in()
     test_headless_scheduler_needs_explicit_false_for_live()
     test_live_scheduler_waits_for_private_chat_and_polling()
     test_operator_commands_require_the_private_chat_and_its_sender()
+    with tempfile.TemporaryDirectory() as d:
+        test_stop_commands_run_while_plan_waits_for_draft_lock(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_high_risk_plan_requires_second_button(Path(d))
     test_operator_logs_hide_transport_urls_and_exception_tokens()
     print("all operator startup tests passed")

@@ -8,8 +8,8 @@
 
 TwiX helps one operator find worthwhile X conversations and contribute in their
 own voice. Routine discovery and drafts go through the existing Telegram review
-workflow. A planned on-demand harness helps with harder work such as substantive
-comments, technical disagreements, and replies to sensitive inbound messages.
+workflow. On-demand drafting helps with substantive comments, technical
+disagreements, and replies to sensitive inbound messages.
 
 It is explicitly **low-volume and quality-first**: the operator sets conservative daily caps, deliberately far below mass-automation levels. The exact volume is not fixed yet — it is a tunable setting to be calibrated per account. It is not a mass-automation or spam tool, and its design actively works against behaving like one.
 
@@ -39,17 +39,17 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 - Thread-context capture (author bio + top existing replies) so drafts never repeat points already made.
 - Follow-back candidate harvesting and fit scoring.
 - Multi-stage quality gating: deterministic linter, optional LLM critic, prompt-injection screen.
-- A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats.
+- A Telegram control surface for approve / edit / hold / drop, mode switches, content input and scheduling, and growth stats, plus a local desktop dashboard with the same powers and fuller reports. Neither one dispatches.
 - Dry-run dispatch with durable caps and history. Any automated public publishing needs a supported adapter and a separate live pilot.
 - Visibility + reach auditing and automatic circuit breakers.
-- Original content: operator-submitted and scheduled posts via the bot, plus seeded ideation drafting.
+- Original content: operator-submitted and scheduled posts, local ideation, and sourced originals with citations.
 - Outcome tracking with a feedback loop that tunes drafting from what actually performs, surfaced as growth stats.
-- On-demand assistance for difficult public replies and operator-selected inbound messages (planned).
+- On-demand public reply review in Telegram and private reply previews in Terminal.
 
 ### Out of scope
 - High-volume posting, mass following/unfollowing, or follow-churn tactics.
 - Automated DMs, inbox polling, bulk engagement, and X website scripting by the harness.
-- A paid X API dependency for drafting and manual review.
+- Any official X API dependency, for drafting, review, or publishing.
 - Multi-account operation (one primary account per deployment).
 - Cloud hosting of the pipeline itself.
 
@@ -57,11 +57,11 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| Discovery / read | `vladkens/twscrape` (Python 3.10+) | Async GraphQL + search over cookie-authenticated burner sessions; per-account rate-limit tracking; `curl-cffi` TLS emulation. |
-| Execution / write | Dry-run backend and adapter interface | The browser-backed scaffold is unverified. Supported live public publishing is a separate milestone. |
+| Discovery / read | Pydoll on installed Chrome, twscrape parsers | Each burner reads in its own Chrome profile: TwiX opens the List, search, post, and profile pages and keeps the GraphQL data they load. One short browser session per cycle. |
+| Execution / write | Dry-run by default. The browser path drives the dedicated profile with Pydoll (default, desktop) or CloakBrowser (servers), per action or through an always-on browser service. | The Chrome extension is the second option. Both await live verification. Each path goes live after its live check. TwiX uses no official X API. |
 | State + rate ledger | SQLite (WAL mode) | Single `state.db`: ingestion store, idempotent work queue, authoritative rolling 24h budget ledger, state machine. |
-| Intelligence | Python + Ollama / OpenRouter + local embeddings | Routine scoring and drafting. The planned harness handles selected difficult cases with bounded context and no execution tools. |
-| Control plane | Telegram bot | Phone-friendly draft cards with inline controls and operational commands. |
+| Intelligence | Python, Ollama or a configured hosted provider, and local embeddings | Routine scoring and drafting. On-demand drafting uses bounded context and one completion call. |
+| Control plane | Telegram bot + local dashboard | Phone-friendly draft cards with inline controls and operational commands; a loopback desktop console for review, control, reports, and health. |
 | Process mgmt | `systemd` user units (or `supervisord`) | Supervises two services + one timer with restart + fail-closed startup checks. |
 
 > Discovery depends on changing X behavior. Verify dependency updates before applying them to a running setup. See [architecture](ARCHITECTURE.md#10-dependency-management).
@@ -82,13 +82,17 @@ The guiding trade is **quality over velocity**. One good reply in the first ten 
 | **AWAY** | No human interaction for 24h. | Caps cut ~40–50%, stricter auto-release threshold, follows paused. |
 | **PAUSED** | Any circuit breaker trips. | All outbound writes halted until a human clears the breaker. |
 
-## 8. Honest risk statement
+## 8. Discovery and publishing risks
 
-Unofficial discovery carries platform and maintenance risk. X prohibits
-scripted website automation and places additional requirements on automated
-replies. The planned harness can draft responses without taking actions on X.
-Review the rules and any required approvals before enabling public publishing
-through a supported API. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+The worker and auditor make authenticated reads from X in burner browser profiles.
+Separate credentials keep the primary publishing session out of discovery.
+X can still restrict or suspend accounts, and TwiX has no measured ban rate.
+The same risk applies to browser automation. X generally requires written
+permission for scraping and explicitly prohibits scripting its website.
+[X Terms of Service](https://x.com/en/tos) · [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+
+Operators can use the existing public-excerpt drafting workflow and publish
+manually without running discovery or the auditor. See the [operator guide](../README.md#phase-1-discovery-setup).
 
 ## 9. Related documents
 

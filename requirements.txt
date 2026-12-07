@@ -3,6 +3,4 @@ twscrape==0.21.1
 PyYAML==6.0.2
 httpx==0.28.1
 python-telegram-bot==22.8
-# Intelligence (phase 2) — uncomment when wiring the quality gate:
-# sentence-transformers>=3.0   # local embeddings for the cosine linter
-# ollama>=0.3                  # local LLM client (or use httpx -> OpenRouter)
+pydoll-python==3.0.1

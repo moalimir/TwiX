@@ -12,8 +12,11 @@ from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
 from services.common.db import audit_healthy
-from services.operator.executor import WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled
-from services.operator.queue_ops import parse_queue_time, propose_due_unfollow, relationship_ready
+from services.common.transport import describe
+from services.operator.executor import (
+    WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled, media_upload_ready,
+)
+from services.operator.queue_ops import UNRESOLVED, marks, parse_queue_time, propose_due_unfollow, relationship_ready
 from services.operator.timing import audience_hour, effective_mode, evergreen, local_time, veto_deadline, waking_hour
 
 log = logging.getLogger("twix.operator.scheduler")
@@ -55,11 +58,11 @@ def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
     if visibility_unresolved(con):
         return False
     cur = con.execute(
-        """UPDATE system_state SET mode=?, away_automatic=0, breaker_reason=NULL, updated_at=datetime('now')
+        f"""UPDATE system_state SET mode=?, away_automatic=0, breaker_reason=NULL, updated_at=datetime('now')
            WHERE id=1 AND NOT EXISTS (
-             SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN')
+             SELECT 1 FROM action_queue WHERE status IN ({marks(UNRESOLVED)})
            )""",
-        (mode,),
+        (mode, *UNRESOLVED),
     )
     return cur.rowcount == 1
 
@@ -69,11 +72,11 @@ def clear(con: sqlite3.Connection, mode: str = "ACTIVE") -> bool:
 def expire_overdue(con: sqlite3.Connection, now: datetime) -> int:
     expired = []
     for qid, expiry in con.execute(
-        """SELECT id, expires_at FROM action_queue WHERE expires_at IS NOT NULL
+        """SELECT id, expires_at FROM action_queue WHERE (expires_at IS NOT NULL OR source='curated')
            AND status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED')"""
     ):
         try:
-            if parse_queue_time(expiry) > now:
+            if expiry is not None and parse_queue_time(expiry) > now:
                 continue
         except ValueError:
             log.warning("Invalid expiry on queue item %s", qid)
@@ -98,7 +101,7 @@ def promote_tier2(con: sqlite3.Connection, now: datetime, away_threshold: float 
         """SELECT q.id, q.auto_release_at, q.expires_at, q.created_at, c.delivered_at
            FROM action_queue q LEFT JOIN review_cards c
            ON c.action_id=q.id AND c.chat_id=? AND c.message_id IS NOT NULL
-           WHERE q.status='PENDING_REVIEW' AND q.autonomy_tier=2 AND q.injection_flag=0
+           WHERE q.status='PENDING_REVIEW' AND q.autonomy_tier=2 AND q.injection_flag=0 AND q.media_paths IS NULL
              AND q.auto_release_at IS NOT NULL AND (?!='AWAY' OR q.critic_score>=?)""",
         (review_chat_id, mode, away_threshold),
     ):
@@ -245,13 +248,18 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         if mode == "AWAY":
             con.execute("UPDATE system_state SET mode='AWAY', away_automatic=1 WHERE id=1 AND mode='ACTIVE'")
         if con.execute(
-            "SELECT 1 FROM action_queue WHERE status IN ('EXECUTING','EXECUTION_UNKNOWN') LIMIT 1"
+            f"SELECT 1 FROM action_queue WHERE status IN ({marks(UNRESOLVED)}) LIMIT 1", UNRESOLVED
         ).fetchone():
             return {"status": "execution_pending"}
 
         expire_overdue(con, now)
         hour = local_time(now, cfg).hour
-        if not waking_hour(hour, cfg):
+        try:
+            awake = waking_hour(hour, cfg)
+        except ValueError:
+            trip(con, "invalid_waking_hours")
+            return {"status": "invalid_waking_hours"}
+        if not awake:
             return {"status": "outside_waking_hours"}
         propose_due_unfollow(con, now)
         next_dispatch, last_evergreen = con.execute(
@@ -279,6 +287,10 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
         def eligible(row):
             action = row["action_type"]
             if action not in ACTION_BUDGET:
+                return False
+            if row["media_paths"] is not None and (
+                row["status"] != "APPROVED" or row["autonomy_tier"] != 3 or (live and not media_upload_ready(cfg))
+            ):
                 return False
             if action in ("follow", "unfollow") and not relationship_ready(con, action, row["target_user_id"]):
                 return False
@@ -338,7 +350,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
             if blocked := result.get("blocked"):
                 con.execute("UPDATE action_queue SET status=? WHERE id=? AND status='EXECUTING'",
                             (restore_status, qid))
-                if blocked == "audit_stale":
+                if blocked == "audit_stale" or result.get("trip"):
                     trip(con, blocked, only_if_running=True)
                 return {"status": blocked}
             if result.get("dry_run"):
@@ -361,7 +373,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
                 return {"status": "executed", "id": qid, "tweet_id": tid}
             reason = error or "execution_unconfirmed"
     except Exception as exc:
-        log.error("Dispatch outcome for queue item %s could not be saved (%s)", qid, type(exc).__name__)
+        log.error("Dispatch outcome for queue item %s could not be saved (%s)", qid, describe(exc))
         reason = "execution_interrupted"
 
     recover_execution(con, reason)

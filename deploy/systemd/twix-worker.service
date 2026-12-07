@@ -5,9 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Adjust WorkingDirectory to the repo path on the host.
-WorkingDirectory=%h/TwiX
-ExecStart=/usr/bin/env python3 -m services.worker.main
+WorkingDirectory=%h/.local/share/twix
+# Discovery reads run in a visible Chrome window (X refuses headless): xvfb-run gives it a display.
+ExecStart=/usr/bin/xvfb-run -a --server-args="-screen 0 1920x1080x24" "%h/.local/share/twix/.venv/bin/python" -m services.worker.main
 Restart=always
 RestartSec=10
 

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>TwiX · Control</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <!-- Classic scripts share one global scope and run in this order; main.js starts the app. -->
+  <script src="/js/core.js" defer></script>
+  <script src="/js/chrome.js" defer></script>
+  <script src="/js/overview.js" defer></script>
+  <script src="/js/review.js" defer></script>
+  <script src="/js/reports.js" defer></script>
+  <script src="/js/activity.js" defer></script>
+  <script src="/js/compose.js" defer></script>
+  <script src="/js/health.js" defer></script>
+  <script src="/js/setup.js" defer></script>
+  <script src="/js/settings.js" defer></script>
+  <script src="/js/ask.js" defer></script>
+  <script src="/js/main.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="mark-tile" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#f8fafc"/>
+            <stop offset="1" stop-color="#dde4ec"/>
+          </linearGradient>
+          <linearGradient id="mark-star" x1="0.2" y1="0" x2="0.8" y2="1">
+            <stop offset="0" stop-color="#43a0ff"/>
+            <stop offset="1" stop-color="#0057c8"/>
+          </linearGradient>
+        </defs>
+        <rect x="0.5" y="0.5" width="31" height="31" rx="9.5" fill="url(#mark-tile)" stroke="#ffffff" stroke-opacity="0.9"/>
+        <path d="M14.5 8.5C15.1 13.2 17.8 15.9 22.5 16.5C17.8 17.1 15.1 19.8 14.5 24.5C13.9 19.8 11.2 17.1 6.5 16.5C11.2 15.9 13.9 13.2 14.5 8.5Z" fill="url(#mark-star)"/>
+        <path d="M23 5.5C23.2 7.3 24.2 8.3 26 8.5C24.2 8.7 23.2 9.7 23 11.5C22.8 9.7 21.8 8.7 20 8.5C21.8 8.3 22.8 7.3 23 5.5Z" fill="url(#mark-star)" fill-opacity="0.55"/>
+      </svg>
+      <div>
+        <div class="brand-name">TwiX</div>
+        <div class="brand-sub">Operator console</div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <button class="nav-item" data-view="setup"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9"/><path d="M3 5.3l.9.9 1.6-1.7M3 9.8l.9.9 1.6-1.7M3 14.3l.9.9 1.6-1.7"/></svg>Setup</button>
+      <button class="nav-item" data-view="overview"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.6"/><rect x="11" y="3" width="6" height="6" rx="1.6"/><rect x="3" y="11" width="6" height="6" rx="1.6"/><rect x="11" y="11" width="6" height="6" rx="1.6"/></svg>Overview</button>
+      <button class="nav-item" data-view="ask"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.6A1.6 1.6 0 015.6 4h8.8A1.6 1.6 0 0116 5.6v6.3a1.6 1.6 0 01-1.6 1.6H9l-3.6 2.8v-2.8h0A1.6 1.6 0 014 11.9z"/><path d="M7.5 8.7h5"/></svg>Ask</button>
+      <button class="nav-item" data-view="review"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M6.8 10.3l2.2 2.2 4.3-4.6"/></svg>Review<span class="nav-badge" id="badge-review" hidden></span></button>
+      <button class="nav-item" data-view="reports"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 15.5V10M10 15.5V4.5M15.5 15.5v-7"/></svg>Reports</button>
+      <button class="nav-item" data-view="activity"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9M3.6 5.5h.8M3.6 10h.8M3.6 14.5h.8"/></svg>Activity</button>
+      <button class="nav-item" data-view="compose"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M9.5 4H5.6A1.6 1.6 0 004 5.6v8.8A1.6 1.6 0 005.6 16h8.8a1.6 1.6 0 001.6-1.6V10.5"/><path d="M14.6 3.4l2 2-6.4 6.4-2.7.7.7-2.7z"/></svg>Compose</button>
+      <button class="nav-item" data-view="health"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10.5h3.2l2-5 3.4 9 2-4h4.4"/></svg>Health &amp; runs</button>
+      <button class="nav-item" data-view="settings"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 6h7.5M15 6h1.5M3.5 14h1.5M9 14h7.5"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg>Settings</button>
+    </nav>
+    <div class="sidebar-foot">
+      <button class="btn btn-small" id="btn-alerts" title="Desktop notifications for new drafts, expiring items and breakers">Enable alerts</button>
+      <div class="conn"><span class="dot" id="conn-dot"></span><span id="conn-text">Connecting…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="view-title">Overview</h1>
+        <div class="subtle" id="view-sub"></div>
+      </div>
+      <div class="topbar-right">
+        <span class="pill" id="mode-pill">—</span>
+        <span class="pill pill-outline" id="dispatch-pill">—</span>
+        <div class="segmented" role="group" aria-label="Operating mode">
+          <button class="seg" id="mode-active" data-mode="ACTIVE">Active</button>
+          <button class="seg" id="mode-away" data-mode="AWAY">Away</button>
+        </div>
+        <button class="btn" id="btn-pause">Pause</button>
+        <button class="btn btn-primary" id="btn-resume">Resume</button>
+        <button class="btn btn-danger" id="btn-kill" title="Pause and block new dispatches">Kill switch</button>
+      </div>
+    </header>
+    <div class="banner" id="banner" hidden></div>
+    <section class="view" id="view"></section>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

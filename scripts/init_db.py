@@ -57,7 +57,10 @@ CREATE TABLE IF NOT EXISTS action_queue (
     auto_release_at   TEXT,
     expires_at        TEXT,
     executed_tweet_id TEXT,
-    source            TEXT NOT NULL DEFAULT 'discovered',  -- discovered|manual|ideation
+    source            TEXT NOT NULL DEFAULT 'discovered',
+    source_url        TEXT,                    -- citation on a sourced original
+    source_excerpt    TEXT,                    -- public evidence for draft and edit grounding
+    media_paths       TEXT,                    -- JSON array of local media paths
     scheduled_for     TEXT,                    -- manual/evergreen posts: earliest run time
     strategy          TEXT,                    -- growth play this action belongs to (bandit arm)
     algo_score        REAL,                    -- TwiX estimate weighted using pinned xAI defaults
@@ -141,9 +144,57 @@ CREATE TABLE IF NOT EXISTS breaker_alerts (
     PRIMARY KEY (event_id, chat_id)
 );
 
+-- Accounts seen following the primary, and what follow-back decided for each.
+CREATE TABLE IF NOT EXISTS followers_seen (
+    user_id  TEXT PRIMARY KEY,
+    handle   TEXT,
+    seen_at  TEXT NOT NULL,                -- UTC ISO
+    decision TEXT NOT NULL                 -- baseline|queued|known|off_topic|spam:<reasons>
+);
+
+-- Actions the scheduler hands to the TwiX Chrome extension (execution.write_path: extension).
+-- The extension may run only a WAITING job it claims in time; the adapter withdraws late ones.
+CREATE TABLE IF NOT EXISTS browser_jobs (
+    id              INTEGER PRIMARY KEY,
+    action          TEXT NOT NULL,
+    target_tweet_id TEXT,
+    target_user_id  TEXT,
+    content         TEXT,
+    status          TEXT NOT NULL DEFAULT 'WAITING'
+                    CHECK (status IN ('WAITING','CLAIMED','DONE','FAILED','WITHDRAWN')),
+    created_at      TEXT NOT NULL,          -- UTC ISO
+    claimed_at      TEXT,
+    finished_at     TEXT,
+    result          TEXT                    -- JSON confirmation or short error
+);
+
+-- Plain-words operator commands: the model's proposal, the confirmation, and each step's outcome.
+CREATE TABLE IF NOT EXISTS command_plans (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL CHECK (source IN ('dashboard','telegram')),
+    request     TEXT NOT NULL,
+    reply       TEXT,
+    steps       TEXT NOT NULL DEFAULT '[]',
+    alerts      TEXT NOT NULL DEFAULT '[]',
+    results     TEXT NOT NULL DEFAULT '[]',
+    status      TEXT NOT NULL CHECK (status IN ('PROPOSED','RUNNING','DONE','PARTIAL','FAILED',
+                                                'CANCELLED','EXPIRED','CLARIFY','REFUSED','INTERRUPTED')),
+    model       TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),   -- UTC, 'YYYY-MM-DD HH:MM:SS'
+    expires_at  TEXT,                                      -- UTC, same format
+    started_at  TEXT,
+    finished_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_queue_status   ON action_queue(status);
+CREATE INDEX IF NOT EXISTS idx_plans_status   ON command_plans(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_queue_release  ON action_queue(status, auto_release_at);
 CREATE INDEX IF NOT EXISTS idx_ledger_time    ON execution_ledger(executed_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_target ON execution_ledger(target_tweet_id);
+CREATE INDEX IF NOT EXISTS idx_queue_target ON action_queue(target_tweet_id);
+CREATE INDEX IF NOT EXISTS idx_audit_sampled ON audit_log(sampled_at);
+CREATE INDEX IF NOT EXISTS idx_audit_kind_id ON audit_log(kind, id);
+CREATE INDEX IF NOT EXISTS idx_posts_posted ON discovered_posts(datetime(posted_at));
 CREATE INDEX IF NOT EXISTS idx_posts_ingested ON discovered_posts(ingested_at);
 CREATE INDEX IF NOT EXISTS idx_queue_sched    ON action_queue(status, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_queue_strategy ON action_queue(strategy);
@@ -158,8 +209,11 @@ PRAGMAS = (
     "PRAGMA foreign_keys=ON;",
 )
 ADDITIONAL_COLUMNS = {
+    "action_queue": {"source_url": "TEXT", "source_excerpt": "TEXT", "media_paths": "TEXT"},
     "discovered_posts": {"author_follower_count": "INTEGER"},
-    "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT"},
+    "candidates": {"last_posted_at": "TEXT", "last_reply_tweet_id": "TEXT", "interest_score": "REAL",
+                   "mutual_ratio": "REAL", "mutual_checked_at": "TEXT", "found_via": "TEXT",
+                   "posts_checked_at": "TEXT", "follows_us_at": "TEXT"},
     "execution_ledger": {"target_user_id": "TEXT"},
     "system_state": {
         "primary_follower_count": "INTEGER", "primary_follower_sampled_at": "TEXT",
@@ -191,7 +245,7 @@ def init(db_path: Path = DB_PATH) -> None:
         con.close()
 
 
-def self_check(db_path: Path = DB_PATH) -> None:
+def self_check(db_path: Path = DB_PATH) -> list[str]:
     """Assert the schema is sound. Raises AssertionError on failure."""
     con = sqlite3.connect(db_path)
     try:
@@ -204,7 +258,7 @@ def self_check(db_path: Path = DB_PATH) -> None:
         expected = {
             "discovered_posts", "candidates", "action_queue",
             "execution_ledger", "system_state", "audit_log", "outcomes", "review_cards", "warmup_responses",
-            "follower_snapshots", "breaker_alerts",
+            "follower_snapshots", "breaker_alerts", "command_plans", "followers_seen", "browser_jobs",
         }
         missing = expected - tables
         assert not missing, f"missing tables: {missing}"
@@ -232,14 +286,14 @@ def self_check(db_path: Path = DB_PATH) -> None:
         con.execute("DELETE FROM action_queue WHERE target_tweet_id = '__selfcheck__'")
         con.commit()
         assert dup_rejected, "UNIQUE(action_type, target_tweet_id) not enforced"
+        return sorted(t for t in tables if not t.startswith("sqlite_"))
     finally:
         con.close()
 
 
 if __name__ == "__main__":
     init()
-    self_check()
+    tables = self_check()
     print(f"OK  state.db ready at {DB_PATH}")
-    print("    tables: discovered_posts, candidates, action_queue, "
-          "execution_ledger, system_state, audit_log, outcomes")
+    print("    tables: " + ", ".join(tables))
     print("    WAL on, singleton system_state present, idempotency constraint verified")

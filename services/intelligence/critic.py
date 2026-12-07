@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 
 from services.intelligence import llm
-from services.intelligence.drafter import Draft, _load, fenced_data, thread_data
+from services.intelligence.drafter import Draft, load_prompt, fenced_data, thread_data
 from services.intelligence.ranker import HEADS
 
 PROBABILITIES = (*HEADS, "reply_engaged_by_author")
@@ -36,7 +36,7 @@ def _evaluation_prompt(row: dict, candidate: str | dict) -> str:
 
 def screen(draft: Draft, row: dict, cfg: dict) -> Screen | None:
     prompt = _evaluation_prompt(row, {"action_type": draft.action_type, "parts": draft.parts})
-    data = _object(llm.complete(prompt, cfg, system=_load("screen.md")))
+    data = _object(llm.complete(prompt, cfg, system=load_prompt("screen.md"), task="screen"))
     on_topic, grounded, injection = (data.get(k) for k in ("on_topic", "grounded", "injection_suspected"))
     if any(type(value) is not bool for value in (on_topic, grounded, injection)):
         return None
@@ -56,7 +56,7 @@ def score(draft_text: str, row: dict, cfg: dict) -> tuple[float | None, bool]:
     options = cfg.get("llm", {})
     if options.get("critic_model"):
         cfg = {**cfg, "llm": {**options, "model": options["critic_model"]}}
-    data = _object(llm.complete(_evaluation_prompt(row, draft_text), cfg, system=_load("critic.md")))
+    data = _object(llm.complete(_evaluation_prompt(row, draft_text), cfg, system=load_prompt("critic.md"), task="critic"))
     injection = data.get("injection_suspected")
     grades = [data.get(key) for key in ("overall", "specificity", "novelty", "cadence", "grounding")]
     if type(injection) is not bool or any(type(grade) not in (int, float) or not 1 <= grade <= 10

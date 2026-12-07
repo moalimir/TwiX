@@ -3,15 +3,16 @@ Description=TwiX operator — control bot + scheduler (sole write authority)
 After=network-online.target twix-worker.service
 Wants=network-online.target
 
-[Service]
-Type=simple
-WorkingDirectory=%h/TwiX
-ExecStart=/usr/bin/env python3 -m services.operator.main
-Restart=always
-RestartSec=10
 # Fail-closed: stop hammering if it crash-loops; a human investigates.
 StartLimitIntervalSec=300
 StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/twix
+ExecStart="%h/.local/share/twix/.venv/bin/python" -m services.operator.main
+Restart=always
+RestartSec=10
 
 [Install]
 WantedBy=default.target

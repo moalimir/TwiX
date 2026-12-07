@@ -34,6 +34,13 @@ def mode(con: sqlite3.Connection) -> str:
     return con.execute("SELECT mode FROM system_state WHERE id = 1").fetchone()["mode"]
 
 
+def target_tracked(con: sqlite3.Connection, tweet_id: str) -> bool:
+    return con.execute(
+        "SELECT 1 FROM action_queue WHERE action_type IN ('reply','quote') AND target_tweet_id=?",
+        (tweet_id,),
+    ).fetchone() is not None
+
+
 def audit_healthy(con: sqlite3.Connection, now: datetime) -> bool:
     stamp = now.isoformat()
     row = con.execute(

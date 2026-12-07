@@ -1,0 +1,6 @@
+# Server browser engine (execution.browser.engine: cloakbrowser). The default, pydoll,
+# is in requirements.txt. Install this only on a server:
+#   pip install -r requirements-engines.txt
+# The wrapper is MIT; its browser binary is proprietary, downloads from CloakHQ on first
+# launch, and needs your own license key (python -m cloakbrowser login).
+cloakbrowser==0.8.0

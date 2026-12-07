@@ -1,8 +1,10 @@
 """twix-operator: control bot (Telegram) + scheduler/dispatcher.
 
-The ONLY privileged process — the sole invoker of the executor (dry-run by default,
-XActions when live). Validates the private Telegram review chat before starting
-live dispatch. Dry-run dispatch can run without Telegram.
+The sole dispatcher uses dry-run by default and the selected adapter when live.
+It validates the private Telegram review chat before starting Telegram-backed
+live dispatch. Dry-run dispatch can run without Telegram. Live dispatch without any
+Telegram token needs execution.live_without_telegram: true; the dashboard is then
+the only control surface and timed auto-release stays off.
 Run (dev):  python -m services.operator.main
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ import random
 
 from services.common.config import settings
 from services.common.db import connect
+from services.common.transport import describe
 from services.operator import bot, scheduler
 from services.operator.executor import live_enabled, make_executor
 from services.operator.review import push_breaker_alerts
@@ -55,11 +58,11 @@ async def notify_loop(app, cfg: dict) -> None:
         try:
             await push_breaker_alerts(app)
         except Exception as exc:
-            log.warning("Breaker alert delivery failed (%s)", type(exc).__name__)
+            log.warning("Breaker alert delivery failed (%s)", describe(exc))
         try:
             await bot.push_new_cards(app, cfg)
         except Exception as exc:
-            log.warning("Telegram notification failed (%s)", type(exc).__name__)
+            log.warning("Telegram notification failed (%s)", describe(exc))
         await asyncio.sleep(20)
 
 
@@ -67,9 +70,16 @@ async def run() -> None:
     cfg = settings()
     chat_id = bot.private_chat_id()
     if not bot.enabled() or chat_id is None:
-        if live_enabled(cfg):
-            raise SystemExit("Live dispatch requires TELEGRAM_BOT_TOKEN and a private TELEGRAM_CHAT_ID")
-        log.warning("Telegram configuration incomplete, running dry-run scheduler only")
+        if not live_enabled(cfg):
+            log.warning("Telegram configuration incomplete, running dry-run scheduler only")
+        elif bot.enabled() or cfg["execution"].get("live_without_telegram") is not True:
+            # A token with a bad chat ID is a misconfiguration, never a dashboard-only setup.
+            raise SystemExit("Live dispatch requires TELEGRAM_BOT_TOKEN and a private TELEGRAM_CHAT_ID, "
+                             "or execution.live_without_telegram: true with no Telegram token")
+        else:
+            # Timed release needs a delivered Telegram card. Approved rows can dispatch.
+            log.warning("Live dispatch without Telegram: control it from the dashboard; "
+                        "timed auto-release stays off")
         await scheduler_loop(cfg)
         return
 

@@ -12,10 +12,17 @@ def local_time(instant: datetime, cfg: dict) -> datetime:
     return instant.astimezone(ZoneInfo(zone)) if zone else instant.astimezone()
 
 
-def waking_hour(hour: int, cfg: dict) -> bool:
-    start, end = cfg.get("mode", {}).get("waking_hours", (0, 24))
+def validate_waking_hours(hours):
+    if not isinstance(hours, (list, tuple)) or len(hours) != 2 or any(type(h) is not int for h in hours):
+        raise ValueError("waking hours require two whole hours")
+    start, end = hours
     if not 0 <= start <= 23 or not 0 <= end <= 24:
-        raise ValueError("invalid waking hours")
+        raise ValueError("start must be 0–23 and end must be 0–24")
+    return start, end
+
+
+def waking_hour(hour: int, cfg: dict) -> bool:
+    start, end = validate_waking_hours(cfg.get("mode", {}).get("waking_hours", (0, 24)))
     return start == end or (start <= hour < end if start < end else hour >= start or hour < end)
 
 

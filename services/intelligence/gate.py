@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
-from services.intelligence import critic, drafter, llm, ranker
+from services.common.db import target_tracked
+from services.intelligence import critic, drafter, grounding, llm, ranker, response
 from services.intelligence.drafter import Draft
 from services.intelligence.scorer import score_post
 from services.intelligence.similarity import embed, max_similarity
@@ -52,7 +53,8 @@ class Assessment:
 
 def _thread_texts(row: dict) -> list[str]:
     source = drafter.thread_data(row)
-    values = [source.get("text"), *(reply.get("text") for reply in source.get("top_replies", []))]
+    values = [source.get("text"), source.get("excerpt"),
+              *(reply.get("text") for reply in source.get("top_replies", []))]
     return [text for text in values if isinstance(text, str) and text.strip()]
 
 
@@ -78,6 +80,19 @@ def lint(text: str, action_type: str, cfg: dict) -> list[str]:
     return flags
 
 
+def lint_media_post(caption: str | None, paths: list[str], *, has_link: bool = False) -> list[str]:
+    flags = []
+    if not paths:
+        flags.append("media_required")
+    if not isinstance(caption, str) or not caption.strip() or len(caption) > 280:
+        flags.append("length")
+    elif "\0" in caption:
+        flags.append("invalid_caption")
+    if has_link or (isinstance(caption, str) and _URL.search(caption)):
+        flags.append("link_in_original")
+    return flags
+
+
 def injection_flags(text: str, source: list[str]) -> bool:
     src = " ".join(source).lower()
     draft = text.lower()
@@ -97,15 +112,20 @@ def tier_for(score: float | None, cfg: dict, away: bool) -> int | None:
     return None
 
 
+def _source_expiry(row: dict, minutes: int) -> datetime:
+    posted_at = row["posted_at"]
+    parent = datetime.fromisoformat(posted_at[:-1] + "+00:00" if posted_at.endswith("Z") else posted_at)
+    if parent.tzinfo is None:
+        parent = parent.replace(tzinfo=timezone.utc)
+    return parent.astimezone(timezone.utc) + timedelta(minutes=minutes)
+
+
 def windows(action_type: str, row: dict, now: datetime, cfg: dict) -> tuple[str, str]:
     v = cfg["veto_windows"]
     if action_type == "reply":
         lo, hi = v["reply_minutes"]
         auto = now + timedelta(minutes=(lo + hi) / 2)
-        parent = datetime.fromisoformat(row["posted_at"])
-        if parent.tzinfo is None:
-            parent = parent.replace(tzinfo=timezone.utc)
-        expires = parent + timedelta(minutes=v["reply_expires_minutes"])
+        expires = _source_expiry(row, v["reply_expires_minutes"])
     else:
         lo, hi = v["quote_follow_hours"]
         auto = now + timedelta(hours=(lo + hi) / 2)
@@ -120,6 +140,9 @@ def _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) -> lis
         flags = [flag for part in draft.parts for flag in lint(part, draft.action_type, cfg)]
         if any(injection_flags(part, source) for part in draft.parts):
             flags.append("injection")
+        if row.get("source") == "sourced" and (draft.action_type != "post" or len(draft.parts) != 1
+                or grounding.cited_post(draft.parts[0], row["source_url"], row["text"]) is None):
+            flags.append("unsupported_source_claim_or_length")
         assessments.append(Assessment(draft, list(dict.fromkeys(flags))))
 
     eligible = [result for result in assessments if not result.flags]
@@ -193,28 +216,23 @@ def _winner(assessments: list[Assessment], cfg: dict, policy: learn.GrowthPolicy
     ))
 
 
-def _tracked(con, tweet_id: str) -> bool:
-    return con.execute(
-        "SELECT 1 FROM action_queue WHERE action_type IN ('reply','quote') AND target_tweet_id=?",
-        (tweet_id,),
-    ).fetchone() is not None
-
-
 def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | None:
     source = row.get("source", "discovered")
     tweet_id = row.get("tweet_id")
     failures = [{"action_type": r.draft.action_type, "flags": r.flags} for r in assessments if r.flags]
     flags = {flag for failure in failures for flag in failure["flags"]}
-    rejected = result is None and bool(flags) and not flags & UNAVAILABLE_FLAGS
+    rejected = result is None and bool(flags) and not flags & UNAVAILABLE_FLAGS and source != "reply_help"
     decision = "enqueued" if result else "rejected" if rejected else "no_draft"
     status = "PENDING_REVIEW" if result else "REJECTED"
     injected = bool(flags & INJECTION_FLAGS)
     with con:
         con.execute("BEGIN IMMEDIATE")
-        if tweet_id is not None and _tracked(con, tweet_id):
+        if tweet_id is not None and target_tracked(con, tweet_id):
+            return None
+        if source in ("reply_help", "curated") and row["review_expiry"] <= (now or datetime.now(timezone.utc)):
             return None
         # Review and dispatch can change duplicate references during evaluation.
-        if result is not None and _recent(con) != recent:
+        if result is not None and recent_texts(con) != recent:
             return None
         con.execute("INSERT INTO audit_log (kind, tweet_id, result) VALUES ('gate', ?, ?)", (tweet_id, decision))
         con.executemany(
@@ -235,21 +253,28 @@ def _write_decision(con, row, assessments, result, recent, now, cfg) -> int | No
             away = con.execute("SELECT mode FROM system_state WHERE id=1").fetchone()[0] == "AWAY"
             tier = tier_for(result.critic_score, cfg, away)
             auto, expiry = windows(action, row, now or datetime.now(timezone.utc), cfg)
+        elif result and source in ("reply_help", "curated"):
+            expiry = row["review_expiry"].isoformat()
         content = "\n\n".join(result.draft.parts) if result else None
+        url = row.get("source_url") if result else None
+        if url is not None:
+            content = grounding.cited_post(content, url, row["text"])
         strategy = learn.strategy_for(action, content) if result else None
         cur = con.execute(
             """INSERT INTO action_queue
                (action_type, target_tweet_id, target_user_id, content, autonomy_tier, critic_score,
-                linter_flags, injection_flag, status, auto_release_at, expires_at, source, strategy, algo_score)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                linter_flags, injection_flag, status, auto_release_at, expires_at, source, strategy, algo_score,
+                source_url, source_excerpt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (action, tweet_id, row.get("author_id"), content, tier, result.critic_score if result else None,
              json.dumps([] if result else sorted(flags)), int(injected and rejected), status,
-             auto, expiry, source, strategy, result.algo_score if result else None),
+             auto, expiry, source, strategy, result.algo_score if result else None,
+             url, row["text"] if url is not None else None),
         )
     return cur.lastrowid if result else None
 
 
-def _recent(con: sqlite3.Connection) -> list[str]:
+def recent_texts(con: sqlite3.Connection, exclude_id: int | None = None) -> list[str]:
     executed = con.execute(
         """SELECT q.content FROM execution_ledger l JOIN action_queue q
              ON l.executed_tweet_id=q.executed_tweet_id AND l.action_type=q.action_type
@@ -257,9 +282,9 @@ def _recent(con: sqlite3.Connection) -> list[str]:
            ORDER BY l.executed_at DESC, l.id DESC LIMIT 50"""
     )
     queued = con.execute(
-        """SELECT content, action_type FROM action_queue WHERE content IS NOT NULL AND
+        """SELECT content, action_type FROM action_queue WHERE id IS NOT ? AND content IS NOT NULL AND
            status IN ('PENDING_REVIEW','HELD','APPROVED','AUTO_RELEASED','EXECUTING','EXECUTION_UNKNOWN','DRY_RUN')
-           ORDER BY id DESC LIMIT 50"""
+           ORDER BY id DESC LIMIT 50""", (exclude_id,)
     )
     return [r[0] for r in executed] + [
         part for text, action in queued for part in (text.split("\n\n") if action == "thread" else (text,))
@@ -267,23 +292,47 @@ def _recent(con: sqlite3.Connection) -> list[str]:
     ]
 
 
+def assess_planned_text(con, cfg, text, request, item=None):
+    """Assess the exact proposed text, including edits to an existing queue item."""
+    action = item["action_type"] if item else "post"
+    context = request
+    if item:
+        context += "\nOriginal draft:\n" + item["content"]
+    row = {"source": "ideation", "text": context}
+    if item and item["source_url"]:
+        row = {"source": "sourced", "text": item["source_excerpt"], "source_url": item["source_url"]}
+        text = text.removesuffix("\n\n" + item["source_url"]).strip()
+    elif item and action in ("reply", "quote"):
+        post = con.execute("SELECT * FROM discovered_posts WHERE tweet_id=?", (item["target_tweet_id"],)).fetchone()
+        if post is None:
+            return ["source_unavailable"], []
+        row = dict(post)
+    parts = tuple(text.split("\n\n")) if action == "thread" else (text,)
+    if any(injection_flags(part, [context]) for part in parts):
+        return ["injection"], []
+    recent = recent_texts(con, item["id"] if item else None)
+    assessment, = _assess(row, [Draft(action, parts)], cfg, recent, embed, critic.screen, critic.score)
+    return assessment.flags, recent
+
+
 def _unqueued_posts(con: sqlite3.Connection, follower_band: tuple[int, int] | None,
-                    min_velocity: float) -> list[dict]:
+                    min_velocity: float, oldest: datetime) -> list[dict]:
     lo, hi = follower_band if follower_band is not None else (None, None)
     rows = con.execute(
         """SELECT * FROM discovered_posts d
-           WHERE (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
+           WHERE datetime(d.posted_at) >= datetime(?)
+             AND (? IS NULL OR (d.top_replies IS NOT NULL AND d.velocity >= ?
                                AND d.author_follower_count BETWEEN ? AND ?))
              AND NOT EXISTS (SELECT 1 FROM action_queue q
                              WHERE q.action_type IN ('reply','quote') AND q.target_tweet_id=d.tweet_id)""",
-        (lo, min_velocity, lo, hi),
+        (oldest.isoformat(), lo, min_velocity, lo, hi),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy) -> int | None:
     candidates = draft_fn(row, cfg)
-    recent = _recent(con) if candidates else []
+    recent = recent_texts(con) if candidates else []
     assessments = _assess(row, candidates, cfg, recent, embed_fn, screen_fn, critic_fn) if candidates else []
     result = _winner(assessments, cfg, policy)
     return _write_decision(con, row, assessments, result, recent, now, cfg)
@@ -300,7 +349,8 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
     min_score = cfg.get("llm", {}).get("min_post_score", 0.35)
     min_velocity = cfg["discovery"].get("min_velocity", 0.1)
     enqueued = 0
-    for row in _unqueued_posts(con, follower_band, min_velocity):
+    oldest = (now or datetime.now(timezone.utc)) - timedelta(minutes=cfg["discovery"]["max_post_age_minutes"])
+    for row in _unqueued_posts(con, follower_band, min_velocity, oldest):
         tick = now or datetime.now(timezone.utc)
         score = score_post(row, cfg, tick)
         if not score or score < min_score:
@@ -310,9 +360,67 @@ def process_new(con: sqlite3.Connection, cfg: dict, now: datetime | None = None,
     return enqueued
 
 
+NO_SEED_DRAFT = ("No draft passed the quality gate. The model skips a bare topic it has no "
+                 "clear angle on, so add a concrete detail or claim and try again.")
+
+
 def process_seed(con: sqlite3.Connection, seed: str, cfg: dict, *,
                  draft_fn=drafter.draft, embed_fn=embed, screen_fn=critic.screen,
                  critic_fn=critic.score) -> int | None:
     """Apply the same gate to originals without assigning an X target."""
     return _process(con, {"text": seed, "source": "ideation"}, llm.local_seed_config(cfg), None,
                     draft_fn, embed_fn, screen_fn, critic_fn, learn.growth_policy(con, cfg))
+
+
+def process_sourced_post(con: sqlite3.Connection, url: str, excerpt: str, cfg: dict, *,
+                         draft_fn=drafter.draft, embed_fn=embed, screen_fn=critic.screen,
+                         critic_fn=critic.score) -> int | None:
+    if not grounding.valid_source(url, excerpt):
+        return None
+    row = {"text": excerpt, "source_url": url, "source": "sourced"}
+    return _process(con, row, cfg, None, draft_fn, embed_fn, screen_fn, critic_fn, None)
+
+
+def process_reply_help(con: sqlite3.Connection, tweet_id: str, cfg: dict, now: datetime | None = None, *,
+                       draft_fn=response.draft, embed_fn=embed, screen_fn=critic.screen,
+                       critic_fn=critic.score) -> int | None:
+    if cfg.get("content", {}).get("reply_help_enabled") is not True or target_tracked(con, tweet_id):
+        return None
+    post = con.execute("SELECT * FROM discovered_posts WHERE tweet_id=?", (tweet_id,)).fetchone()
+    if post is None or not isinstance(post["posted_at"], str) or not any(c in post["posted_at"] for c in "T "):
+        return None
+    tick = now or datetime.now(timezone.utc)
+    row = {**dict(post), "source": "reply_help"}
+    try:
+        expiry = _source_expiry(row, cfg["veto_windows"]["reply_expires_minutes"])
+        if not tick < expiry <= tick + timedelta(minutes=cfg["veto_windows"]["reply_expires_minutes"]):
+            return None
+        excerpts = response.public_excerpts(row)
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    if not excerpts["parent"]:
+        return None
+    result = draft_fn(response.PUBLIC_GOAL, excerpts, cfg)
+    if result is None or result.decision != "draft" or not result.text:
+        return None
+    context = {"tweet_id": tweet_id, "author_id": post["author_id"], "text": excerpts["parent"],
+               "top_replies": [{"id": key, "text": text} for key, text in excerpts.items() if key != "parent"],
+               "source": "reply_help", "review_expiry": expiry}
+    return _process(con, context, cfg, now, lambda *_: [Draft("reply", (result.text,))],
+                    embed_fn, screen_fn, critic_fn, None)
+
+
+def process_curated(con: sqlite3.Connection, posts: list[dict], cfg: dict, now: datetime | None = None, *,
+                    draft_fn=drafter.draft, embed_fn=embed, screen_fn=critic.screen,
+                    critic_fn=critic.score, policy: learn.GrowthPolicy | None = None) -> int:
+    """Lane B: draft one quote-take per watched-account post. Tier 3, no auto-release."""
+    policy = policy or learn.growth_policy(con, cfg)
+    enqueued = 0
+    for post in posts:
+        expiry = _source_expiry(post, cfg["discovery"].get("watched_max_age_minutes", 180))
+        if post.get("top_replies") is None or expiry <= (now or datetime.now(timezone.utc)):
+            continue
+        row = {**post, "source": "curated", "review_expiry": expiry}
+        qid = _process(con, row, cfg, now, draft_fn, embed_fn, screen_fn, critic_fn, policy)
+        enqueued += qid is not None
+    return enqueued

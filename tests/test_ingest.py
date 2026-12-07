@@ -19,7 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import init_db  # schema owner (scripts/init_db.py)
 from services.worker import ingest
 
-CFG = {"candidates": {"follower_band": [300, 15000], "ff_ratio_range": [0.5, 1.8]}}
+CFG = {"candidates": {"follower_band": [300, 15000], "follow_band": [100, 15000], "ff_ratio_range": [0.5, 1.8],
+                      "interest_terms": ["builder"]}}
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
 
@@ -67,7 +68,19 @@ def test_normalize_candidate_and_fit(tmp_path: Path) -> None:
     con = _con(tmp_path)
     c = ingest.normalize_candidate(_user(followersCount=1000, friendsCount=800), 1, CFG)
     assert c["ff_ratio"] == 0.8              # following/follower
-    assert c["fit_score"] == 1.0             # in band, healthy ratio, engages down
+    # one bio term (0.5 interest), unchecked mutual rate, ratio in range, engages down
+    assert c["interest_score"] == 0.5 and c["fit_score"] == 0.675
+    # small balanced accounts (250/252) are prime follow-back prospects; a lopsided ratio scores less
+    small = ingest.normalize_candidate(_user(followersCount=252, friendsCount=250), 1, CFG)
+    lopsided = ingest.normalize_candidate(_user(followersCount=1000, friendsCount=1700), 1, CFG)
+    assert small["fit_score"] == 0.675 and lopsided["fit_score"] == round(0.675 - 0.2 * 0.4, 3)
+    tiny = ingest.normalize_candidate(_user(followersCount=40, friendsCount=40), 1, CFG)
+    assert tiny["fit_score"] == 0.0
+    uninterested = ingest.normalize_candidate(_user(rawDescription="chef"), 1, CFG, reply_text="nice")
+    assert uninterested["interest_score"] == 0 and uninterested["fit_score"] == 0.0
+    # interest is sticky and a measured mutual rate replaces the neutral guess
+    kept = ingest.normalize_candidate(_user(rawDescription="chef"), 0, CFG, stored=(0.5, 0.8))
+    assert kept["interest_score"] == 0.5 and kept["fit_score"] == 0.175 + 0.3 + 0.2
     ingest.upsert_candidate(con, c)
     ingest.upsert_candidate(con, c)          # idempotent on user_id
     con.commit()
@@ -84,6 +97,48 @@ def test_freshness_filter() -> None:
     assert ingest._fresh_original(_tweet(lang="fr"), now, 45) is False             # non-English
     old = _tweet(date=now - timedelta(minutes=90))
     assert ingest._fresh_original(old, now, 45) is False                            # stale
+
+
+def test_fetch_watched_queries_each_handle() -> None:
+    cfg = {"discovery": {"watched_accounts": ["@karpathy", "simonw"], "watched_limit": 5}}
+    seen = []
+
+    class FakeAPI:
+        async def search(self, query, limit):
+            seen.append((query, limit))
+            yield _tweet(id_str="40")
+
+    got = asyncio.run(ingest.fetch_watched(FakeAPI(), cfg))
+    assert len(got) == 2
+    assert seen == [("from:karpathy lang:en -filter:replies", 5),
+                    ("from:simonw lang:en -filter:replies", 5)]
+
+
+def test_curated_posts_filters_and_normalizes(tmp_path: Path) -> None:
+    cfg = {"discovery": {"watched_max_age_minutes": 180, "context_reply_count": 1}}
+    con = _con(tmp_path)
+    fresh = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
+    dup = _tweet(id_str="30", date=NOW - timedelta(minutes=30))
+    reply = _tweet(id_str="31", inReplyToTweetId=9)
+    old = _tweet(id_str="32", date=NOW - timedelta(minutes=200))
+    with con:
+        con.execute("INSERT INTO action_queue(action_type, target_tweet_id, autonomy_tier) VALUES ('quote','33',3)")
+    calls = []
+
+    class FakeAPI:
+        async def tweet_replies(self, parent, limit):
+            assert not con.in_transaction
+            calls.append((parent, limit))
+            yield _tweet(id_str="99", rawContent="A point already made in the thread")
+
+    rows = asyncio.run(ingest.curated_posts(FakeAPI(), con, [fresh, dup, reply, old, _tweet(id_str="33")], NOW, cfg))
+    assert calls == [(30, 1)]
+    assert [r["tweet_id"] for r in rows] == ["30"]
+    assert rows[0]["text"] == "hello world"
+    assert json.loads(rows[0]["top_replies"]) == [
+        {"id": "99", "handle": "alice", "text": "A point already made in the thread"}
+    ]
+    con.close()
 
 
 def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path) -> None:
@@ -168,7 +223,8 @@ def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path
     api.count = 1000
     assert asyncio.run(ingest.run_cycle(api, con, cfg, clock=lambda: NOW)) == (2, 2, (2000, 15000))
     assert api.reply_calls == [10, 11, 18, 11]
-    assert con.execute("SELECT MAX(fit_score) FROM candidates").fetchone()[0] == 0.0
+    # reply targets moved with the primary count; follow-back prospects keep their own band
+    assert con.execute("SELECT MIN(fit_score) FROM candidates").fetchone()[0] > 0
 
     api.count = 9000
     assert asyncio.run(ingest.run_cycle(api, con, cfg, clock=lambda: NOW)) == (0, 0, None)
@@ -200,6 +256,167 @@ def test_read_cycle_filters_before_enrichment_and_resizes_targets(tmp_path: Path
     con.close()
 
 
+def test_mutual_checks_measure_follow_back_and_expand_hubs(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    for uid, bio in (("1", "builder"), ("2", "builder"), ("3", "chef")):  # reply candidates that engage down
+        ingest.upsert_candidate(con, ingest.normalize_candidate(_user(id_str=uid, rawDescription=bio), 1, CFG))
+    con.commit()
+
+    class FakeAPI:
+        def __init__(self):
+            self.calls = []
+
+        async def following(self, uid, limit):
+            self.calls.append(("following", uid, limit))
+            for i in range(10):
+                yield _user(id_str=f"{uid}0{i}")
+
+        async def followers(self, uid, limit):
+            self.calls.append(("followers", uid, limit))
+            # hub "1" follows back 8 of its 10 recent followings; "2" follows back 1
+            for i in range(8 if uid == 1 else 1):
+                yield _user(id_str=f"{uid}0{i}", username=f"fan{uid}{i}")
+            yield _user(id_str=f"{uid}97", rawDescription="chef")          # not interested
+            yield _user(id_str=f"{uid}98", followersCount=5_000_000)       # outside the band
+            yield _user(id_str=f"{uid}99", username="Primary")             # our own account
+
+    cfg = {"discovery": {"primary_handle": "@primary"},
+           "candidates": dict(CFG["candidates"], mutual_checks_per_cycle=1, mutual_sample=50, hub_expand_limit=4)}
+    api = FakeAPI()
+    assert asyncio.run(ingest.check_mutuals(api, con, cfg, NOW)) == (1, 4)
+    assert asyncio.run(ingest.check_mutuals(api, con, cfg, NOW)) == (1, 0)
+    # interested candidates only, best fit first, one per cycle
+    assert api.calls == [("following", 1, 50), ("followers", 1, 50), ("following", 2, 50), ("followers", 2, 50)]
+    rows = {r["user_id"]: r for r in con.execute("SELECT * FROM candidates")}
+    assert rows["1"]["mutual_ratio"] == 0.8 and rows["1"]["fit_score"] == round(0.35 * 0.5 + 0.3 + 0.2 + 0.15, 3)
+    assert rows["2"]["mutual_ratio"] == 0.1 and rows["2"]["found_via"] == "reply"
+    assert rows["3"]["mutual_ratio"] is None and rows["3"]["fit_score"] == 0.0
+    # hub "1" (mutual 0.8) added its first 4 interested in-band followers; "2" (0.1) is no hub
+    assert sorted(u for u, r in rows.items() if r["found_via"] == "hub:1") == ["100", "101", "102", "103"]
+    assert not {"197", "198", "199", "200"} & set(rows)
+    # a fresh reply keeps the measured mutual rate and the original source
+    ingest.upsert_candidate(con, ingest.normalize_candidate(_user(id_str="1"), 1, CFG, stored=(0.5, 0.8)))
+    assert con.execute("SELECT fit_score FROM candidates WHERE user_id='1'").fetchone()[0] == rows["1"]["fit_score"]
+    ingest.upsert_candidate(con, ingest.normalize_candidate(_user(id_str="100"), 0, CFG))
+    assert con.execute("SELECT found_via FROM candidates WHERE user_id='100'").fetchone()[0] == "hub:1"
+    # an account that followed us back is a hub even with a low mutual rate, and checked first
+    con.execute("UPDATE candidates SET followed_at=?, followed_back=1, mutual_checked_at=NULL WHERE user_id='2'",
+                (NOW.isoformat(),))
+    con.commit()
+    later = NOW + timedelta(days=31)
+    assert asyncio.run(ingest.check_mutuals(api, con, cfg, later)) == (1, 1)
+    assert con.execute("SELECT found_via FROM candidates WHERE user_id='200'").fetchone()[0] == "hub:2"
+    con.close()
+
+
+def test_warmup_lookups_find_recent_posts(tmp_path: Path) -> None:
+    con = _con(tmp_path)
+    for uid in ("1", "2", "3"):
+        candidate = ingest.normalize_candidate(_user(id_str=uid), 1, CFG, found_via="hub:9", stored=(1.0, 0.6))
+        ingest.upsert_candidate(con, candidate)
+    con.commit()
+    posts = {
+        1: [_tweet(id_str="11", date=NOW - timedelta(days=2)), _tweet(id_str="12", date=NOW - timedelta(hours=3)),
+            _tweet(id_str="13", date=NOW - timedelta(hours=1), inReplyToTweetId=5)],
+        2: [_tweet(id_str="21", date=NOW - timedelta(days=40))],
+        3: [],
+    }
+
+    class FakeAPI:
+        def __init__(self):
+            self.calls = []
+
+        async def user_tweets(self, uid, limit):
+            self.calls.append(uid)
+            for t in posts[uid]:
+                yield t
+
+    cfg = {"content": {"auto_warmup_likes": True},
+           "candidates": dict(CFG["candidates"], warmup_lookups_per_cycle=3, active_days=14)}
+    api = FakeAPI()
+    assert asyncio.run(ingest.prepare_warmups(api, con, cfg, NOW)) == 3
+    assert asyncio.run(ingest.prepare_warmups(api, con, cfg, NOW)) == 0  # each account is looked up once
+    assert api.calls == [1, 2, 3]
+    rows = {r["user_id"]: r for r in con.execute("SELECT * FROM candidates")}
+    assert rows["1"]["last_reply_tweet_id"] == "12"    # newest original, not the reply
+    assert rows["2"]["last_reply_tweet_id"] == "21" and rows["3"]["last_reply_tweet_id"] is None
+    # only the active account gets a warm-up like on its own post
+    assert [tuple(r) for r in con.execute("SELECT action_type, target_tweet_id, target_user_id FROM action_queue")] == [
+        ("like", "12", "1")]
+    con.close()
+
+
+def _real(**kw):
+    """A follower that passes every spam check."""
+    base = dict(created=NOW - timedelta(days=400), statusesCount=500, username="realdev",
+                profileImageUrl="https://pbs.twimg.com/profile_images/1/a.jpg")
+    base.update(kw)
+    return _user(**base)
+
+
+def test_spam_reasons_flag_bot_signs() -> None:
+    rules = {"spam_terms": ["airdrop"]}
+    assert ingest.spam_reasons(_real(), NOW, rules) == []
+    bot = _real(profileImageUrl="https://abs.twimg.com/sticky/default_profile_images/x.png", rawDescription=" ",
+                created=NOW - timedelta(days=3), statusesCount=2, followersCount=4, friendsCount=900,
+                username="user48213377")
+    assert ingest.spam_reasons(bot, NOW, rules) == ["no_avatar", "no_bio", "new_account", "few_posts",
+                                                    "few_followers", "mass_following", "generated_handle"]
+    assert ingest.spam_reasons(_real(rawDescription="builder | AIRDROP hunter"), NOW, rules) == ["spam_terms"]
+
+
+def test_followback_scan_queues_real_interested_followers(tmp_path: Path) -> None:
+    from services.operator.queue_ops import relationship_ready
+    con = _con(tmp_path)
+    ingest.upsert_candidate(con, ingest.normalize_candidate(_real(id_str="9"), 1, CFG))  # we already follow 9
+    con.execute("UPDATE candidates SET followed_at='2025-12-01 00:00:00' WHERE user_id='9'")
+    con.commit()
+    followers = [_real(id_str="1", username="old")]
+
+    class FakeAPI:
+        reads = 0
+
+        async def user_by_login(self, login):
+            assert login == "primary"
+            return SimpleNamespace(id=77)
+
+        async def followers(self, uid, limit):
+            assert (uid, limit) == (77, 100)
+            FakeAPI.reads += 1
+            for u in list(followers):
+                yield u
+
+    cfg = {"discovery": {"primary_handle": "@primary"}, "candidates": CFG["candidates"],
+           "followback": {"enabled": True, "poll_minutes": 60, "scan_limit": 100, "min_fit_score": 0.4}}
+    api = FakeAPI()
+    assert asyncio.run(ingest.check_new_followers(api, con, cfg, NOW)) == (1, 0)  # first scan: baseline only
+    assert asyncio.run(ingest.check_new_followers(api, con, cfg, NOW + timedelta(minutes=30))) == (0, 0)
+    assert FakeAPI.reads == 1  # not due yet
+
+    followers[:0] = [_real(id_str="2", username="fan"), _real(id_str="3", username="bot", statusesCount=1),
+                     _real(id_str="4", username="chef", rawDescription="chef"), _real(id_str="9")]
+    assert asyncio.run(ingest.check_new_followers(api, con, cfg, NOW + timedelta(hours=2))) == (4, 1)
+    decisions = dict(con.execute("SELECT user_id, decision FROM followers_seen").fetchall())
+    assert decisions == {"1": "baseline", "2": "queued", "3": "spam:few_posts", "4": "off_topic", "9": "known"}
+    assert [tuple(r) for r in con.execute(
+        "SELECT action_type, target_user_id, status, source, strategy FROM action_queue")] == [
+        ("follow", "2", "PENDING_REVIEW", "followback", None)]
+    row = con.execute("SELECT found_via, follows_us_at FROM candidates WHERE user_id='2'").fetchone()
+    assert row["found_via"] == "follower" and row["follows_us_at"]
+    # a follower needs no warm-up; spam and off-topic followers never become candidates
+    assert relationship_ready(con, "follow", "2")
+    assert con.execute("SELECT COUNT(*) FROM candidates WHERE user_id IN ('3','4')").fetchone()[0] == 0
+
+    # auto-approve sends straight to the scheduler
+    followers.insert(0, _real(id_str="5", username="fan2"))
+    cfg["followback"]["auto_approve"] = True
+    assert asyncio.run(ingest.check_new_followers(api, con, cfg, NOW + timedelta(hours=4))) == (1, 1)
+    assert con.execute("SELECT status FROM action_queue WHERE target_user_id='5'").fetchone()[0] == "APPROVED"
+    cfg["followback"]["enabled"] = False
+    assert asyncio.run(ingest.check_new_followers(api, con, cfg, NOW + timedelta(hours=8))) == (0, 0)
+    con.close()
+
+
 if __name__ == "__main__":
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -207,6 +424,16 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         test_normalize_candidate_and_fit(Path(d))
     with tempfile.TemporaryDirectory() as d:
+        test_mutual_checks_measure_follow_back_and_expand_hubs(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_warmup_lookups_find_recent_posts(Path(d))
+    test_spam_reasons_flag_bot_signs()
+    with tempfile.TemporaryDirectory() as d:
+        test_followback_scan_queues_real_interested_followers(Path(d))
+    with tempfile.TemporaryDirectory() as d:
         test_read_cycle_filters_before_enrichment_and_resizes_targets(Path(d))
     test_freshness_filter()
+    test_fetch_watched_queries_each_handle()
+    with tempfile.TemporaryDirectory() as d:
+        test_curated_posts_filters_and_normalizes(Path(d))
     print("all ingest tests passed")

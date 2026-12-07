@@ -2,15 +2,24 @@
 .env
 config/prompts/persona_learned.md
 data/*.db
+data/*.lock
 data/*.db-wal
 data/*.db-shm
-accounts.db
+data/media/
+data/burner-profiles/
 # python
 __pycache__/
 *.pyc
 .venv/
 venv/
-# node (XActions)
+# node
 node_modules/
 # os
 .DS_Store
+data/dashboard_token
+config/settings.local.yaml
+data/browser-profile/
+data/browser.lock
+data/backups/
+data/captures/
+data/primary-status.json

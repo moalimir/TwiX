@@ -18,7 +18,7 @@ class DrafterTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.prompts = Path(tmp.name)
-        self.system = drafter._load("drafter.md")
+        self.system = drafter.load_prompt("drafter.md")
         (self.prompts / "drafter.md").write_text(self.system)
         self.persona = self.prompts / "persona_examples.md"
         self.persona.write_text("<!-- legacy example label -->\n> sample one\n\n"
@@ -43,7 +43,7 @@ class DrafterTests(unittest.TestCase):
         self.assertEqual(drafter.draft(row, {}), [drafter.Draft("reply", ("first",)),
                                                 drafter.Draft("quote", ("second",))])
         prompt = self.complete.call_args.args[0]
-        self.assertEqual(self.complete.call_args.kwargs, {"system": self.system})
+        self.assertEqual(self.complete.call_args.kwargs, {"system": self.system, "task": "draft"})
         self.assertNotIn(content, self.system)
         self.assertEqual(prompt.count("<<<THREAD"), 2)
         self.assertEqual(prompt.count("THREAD>>>"), 2)
@@ -88,6 +88,14 @@ class DrafterTests(unittest.TestCase):
             self.assertEqual(drafter.parse_candidates(json.dumps(items), source="ideation"), [])
         for output in ("SKIP", "SKIP and some text", "1. prose", "```json\n[]\n```", None):
             self.assertEqual(drafter.parse_candidates(output), [])
+
+    def test_curated_source_allows_only_quotes(self):
+        quotes = json.dumps([{"action_type": "quote", "parts": ["a grounded take on the news here"]},
+                             {"action_type": "quote", "parts": ["another distinct angle worth adding"]}])
+        self.assertEqual(len(drafter.parse_candidates(quotes, source="curated")), 2)
+        mixed = json.dumps([{"action_type": "reply", "parts": ["x"]},
+                            {"action_type": "quote", "parts": ["y"]}])
+        self.assertEqual(drafter.parse_candidates(mixed, source="curated"), [])
 
     def test_candidate_cap_and_unreadable_snapshots(self):
         four = [{"action_type": "reply", "parts": [str(i)]} for i in range(4)]
