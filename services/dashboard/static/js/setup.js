@@ -12,14 +12,17 @@ function setupStep(step, n, jobs) {
     open.addEventListener("click", () => { state.settingsSection = step.settings; state.view = "settings"; render(); });
     body.push(h("div", {}, open));
   }
-  for (const name of step.jobs || []) body.push(h("div", { id: `setup-job-${name}` }, jobCard(jobs[name])));
+  if (step.jobs?.length) {
+    body.push(h("div", { class: "jobs" },
+      step.jobs.map((name) => h("div", { id: `setup-job-${name}` }, jobCard(jobs[name])))));
+  }
   if (step.commands) {
     const copy = h("button", { class: "btn btn-small" }, "Copy commands");
     copy.addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(step.commands.join("\n")); toast("Commands copied."); }
       catch { toast("Clipboard unavailable.", "bad"); }
     });
-    body.push(h("pre", { class: "log" }, step.commands.join("\n")), h("div", {}, copy));
+    body.push(h("pre", { class: "log" }, step.commands.join("\n")), h("div", { class: "actions" }, copy));
   }
   return h("div", { class: "card setup-step" },
     h("div", { class: "card-title" }, h("span", {}, `${n}. ${step.title}`), status), ...body);

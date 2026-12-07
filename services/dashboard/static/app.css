@@ -445,10 +445,17 @@ textarea.input { min-height: 96px; resize: vertical; }
 }
 .savebar .dirty { font-weight: 650; }
 
+/* ---- setup ---- */
+.setup-step > .hint { margin-top: 6px; }
+.setup-step > .hint:last-child { margin-bottom: 0; }
+
 /* ---- runs ---- */
 .jobs { display: flex; flex-direction: column; gap: 12px; }
 .job { padding: 13px 15px; border-radius: var(--r-md); background: var(--well-bg); box-shadow: var(--well-sm); }
 .job-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.job-help { margin-top: 6px; font-size: 12.5px; line-height: 1.5; color: var(--text-2); }
+.job-outcome { margin-top: 6px; font-size: 12.5px; font-weight: 550; color: var(--text-2); }
+.job-outcome.bad { color: var(--bad); }
 .job-last { margin-top: 7px; font: 12px/1.5 var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .job details { margin-top: 8px; }
 .job summary { cursor: pointer; font-size: 12.5px; color: var(--accent-text); font-weight: 550; width: max-content; border-radius: 4px; }

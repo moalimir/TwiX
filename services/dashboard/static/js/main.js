@@ -2,15 +2,15 @@
 
 // ---- views (each render function lives in its own file) ----
 const VIEWS = {
-  setup: { title: "Setup", sub: "First run: sign in the accounts, choose what to discover, run a dry run, start the services", render: renderSetup },
-  overview: { title: "Overview", sub: "Live state of discovery, review, dispatch and audits", render: renderOverview },
-  ask: { title: "Ask", sub: "Describe what you want; the model proposes allow-listed commands you confirm", render: renderAsk },
-  review: { title: "Review", sub: "Approve, edit, hold or drop drafts · keys J/K, A, E, H, D", render: renderReview },
-  reports: { title: "Reports", sub: "Throughput, acceptance, quality, breakers, strategy and audience", render: renderReports },
-  activity: { title: "Activity", sub: "Decisions, ledger, audits, discovery, outcomes and candidates", render: renderActivity },
-  compose: { title: "Compose", sub: "Originals, media, drafts, engagement, warm-up responses, reconciliation", render: renderCompose },
-  health: { title: "Health & runs", sub: "Probes, one-shot discovery and audit runs, and browser profile checks", render: renderHealth },
-  settings: { title: "Settings", sub: "Discovery, schedule, budgets, gate, models, content, learning and audits", render: renderSettings },
+  setup: { title: "Setup", sub: "First run, top to bottom: sign in the primary and a burner, choose what to discover, run a dry run, start the services. Each step turns green when done", render: renderSetup },
+  overview: { title: "Overview", sub: "Live state of discovery, review, dispatch and audits. Read-only; Pause or Kill switch at the top stops sending", render: renderOverview },
+  ask: { title: "Ask", sub: "Describe what you want; the model proposes allow-listed commands and nothing runs until you confirm", render: renderAsk },
+  review: { title: "Review", sub: "Approve, edit, hold or drop drafts. Approved items wait for the scheduler; nothing is sent from this page · keys J/K, A, E, H, D", render: renderReview },
+  reports: { title: "Reports", sub: "Throughput, acceptance, quality, breakers, strategy and audience. Read-only", render: renderReports },
+  activity: { title: "Activity", sub: "What TwiX did and why: decisions, ledger, audits, discovery, outcomes and candidates. Read-only", render: renderActivity },
+  compose: { title: "Compose", sub: "Write your own posts, queue likes, follows and drafts, and settle sends with an unknown outcome. Nothing is sent from this page; the scheduler sends what is queued", render: renderCompose },
+  health: { title: "Health & runs", sub: "Probes, one-shot runs and browser checks. Runs only read X or open a sign-in window; none of them posts", render: renderHealth },
+  settings: { title: "Settings", sub: "Discovery, schedule, budgets, gate, models, content, learning and audits. Saved to settings.local.yaml; live sending stays locked here", render: renderSettings },
 };
 
 // ---- loop ----

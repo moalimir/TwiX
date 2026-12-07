@@ -31,6 +31,21 @@ COMMANDS = {
     "burner_login": ("Sign in a discovery burner", ["-m", "services.worker.reader", "login"]),
     "burner_check": ("Check the discovery burners", ["-m", "services.worker.reader", "check"]),
 }
+# Shown under each job's name, so a first-time operator knows what it does and what to expect.
+HELP = {
+    "discovery": "Reads X as a burner, stores new posts, and drafts replies for your review. Never posts.",
+    "discovery_only": "Reads X as a burner and stores new posts. No drafting and no model calls. Never posts.",
+    "audit": "Checks that recent sends are visible and still reaching people; pauses TwiX if not. Never posts.",
+    "browser_login": "Opens the primary's TwiX Chrome window. Sign in by hand there within 10 minutes; "
+                     "the job ends by itself once it sees the account.",
+    "browser_check": "Opens the primary's TwiX Chrome profile in the background and reports who is signed in, "
+                     "which X app it gets, and whether X's buttons still match. Never posts.",
+    "burner_login": "Adds another burner: opens an empty Chrome window, signed out on purpose. Sign in by hand "
+                    "within 10 minutes; the job ends by itself. Burners already signed in stay signed in.",
+    "burner_check": "Opens each burner's Chrome profile in the background and reports who is signed in and which "
+                    "X app it gets. Read-only.",
+}
+INTERACTIVE = {"browser_login", "burner_login"}  # they wait for the operator; stopping one loses the sign-in
 PASS_LOCKS = {"discovery": DISCOVERY_LOCK, "discovery_only": DISCOVERY_LOCK, "audit": AUDIT_LOCK}
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
@@ -100,14 +115,23 @@ def stop(name: str) -> bool:
     return True
 
 
+def outcome(code: int | None) -> str:
+    """The exit code in plain words; the scripts' own codes are 3 (not sent) and 4 (pause)."""
+    if code is None:
+        return ""
+    return {0: "Done.", -15: "Stopped: Stop was pressed or the dashboard closed. Nothing was saved from this run.",
+            -9: "Killed before it finished.", 3: "Nothing was done; it is safe to run again later.",
+            4: "Paused for safety: the last output line says why."}.get(code, "Failed: the last output line says why.")
+
+
 def status(name: str) -> dict:
     job = _jobs.get(name)
     if not job:
-        return {"name": name, "label": COMMANDS[name][0], "running": False, "started_at": None,
-                "finished_at": None, "exit_code": None, "output": []}
-    return {"name": name, "label": job["label"], "running": job["exit_code"] is None,
+        job = {"label": COMMANDS[name][0], "started_at": None, "finished_at": None, "exit_code": None, "output": []}
+    return {"name": name, "label": job["label"], "running": "proc" in job and job["exit_code"] is None,
             "started_at": job["started_at"], "finished_at": job["finished_at"],
-            "exit_code": job["exit_code"], "output": list(job["output"])}
+            "exit_code": job["exit_code"], "outcome": outcome(job["exit_code"]), "output": list(job["output"]),
+            "help": HELP.get(name, ""), "interactive": name in INTERACTIVE}
 
 
 def all_status() -> list[dict]:

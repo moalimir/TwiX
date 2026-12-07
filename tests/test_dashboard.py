@@ -234,12 +234,17 @@ def test_settings_runs_and_private_tools(tmp_path: Path) -> None:
                 if not job["running"]:
                     break
                 time.sleep(0.05)
-            assert job["exit_code"] == 0 and "hello from job" in job["output"]
+            assert job["exit_code"] == 0 and "hello from job" in job["output"] and job["outcome"] == "Done."
             assert _call(port, "/api/jobs/echo/stop", {})[0] == 409
         finally:
             server.shutdown()
             server.server_close()
             config.settings.cache_clear()
+    # Every real job explains itself; sign-in jobs ask before Stop; exit codes read in plain words.
+    assert set(jobs.HELP) == set(jobs.COMMANDS) and jobs.INTERACTIVE <= set(jobs.COMMANDS)
+    assert jobs.status("burner_login")["interactive"] and "empty Chrome window" in jobs.status("burner_login")["help"]
+    assert jobs.outcome(-15).startswith("Stopped") and jobs.outcome(4).startswith("Paused") and jobs.outcome(None) == ""
+    assert jobs.outcome(1).startswith("Failed")
     # A primary account that is also a burner is flagged.
     cfg = {"discovery": {"primary_handle": "@Burner_1"}}
     assert health.identity_overlap(cfg, {"burner_1"}) and not health.identity_overlap(cfg, {"other"})

@@ -3,11 +3,15 @@
 // ---- health / runs ----
 function jobCard(j) {
   const kind = j.running ? "accent" : j.exit_code === 0 ? "ok" : j.exit_code == null ? "" : "bad";
-  const label = j.running ? "Running" : j.exit_code == null ? "Idle" : j.exit_code === 0 ? "Done" : `Exit ${j.exit_code}`;
+  const label = j.running ? "Running" : j.exit_code == null ? "Idle" : j.exit_code === 0 ? "Done"
+    : j.exit_code === -15 ? "Stopped" : `Exit ${j.exit_code}`;
   const run = h("button", { class: "btn btn-small btn-primary", disabled: j.running }, "Run");
   run.addEventListener("click", async () => { await act(`/api/jobs/${j.name}`, {}); refreshJobs(); });
   const stop = h("button", { class: "btn btn-small", disabled: !j.running }, "Stop");
-  stop.addEventListener("click", async () => { await act(`/api/jobs/${j.name}/stop`, {}); refreshJobs(); });
+  stop.addEventListener("click", async () => {
+    if (j.interactive && !confirm("Stop waiting for the sign-in? Anything signed in that window will not be saved.")) return;
+    await act(`/api/jobs/${j.name}/stop`, {}); refreshJobs();
+  });
   const last = j.output.at(-1);
   const log = h("details", { open: state.openLogs.has(j.name) },
     h("summary", {}, `Output (${j.output.length} line${j.output.length === 1 ? "" : "s"})`),
@@ -17,6 +21,8 @@ function jobCard(j) {
     h("div", { class: "job-head" }, h("strong", {}, j.label), chip(label, kind),
       h("span", { class: "faint" }, j.started_at ? `started ${ago(j.started_at)}${j.finished_at ? ` · finished ${ago(j.finished_at)}` : ""}` : "Not run yet"),
       h("span", { class: "spacer" }), run, stop),
+    j.help ? h("div", { class: "job-help" }, j.help) : null,
+    !j.running && j.exit_code ? h("div", { class: `job-outcome ${j.exit_code === -15 ? "" : "bad"}` }, j.outcome) : null,
     last ? h("div", { class: "job-last", title: last }, last) : null,
     j.output.length ? log : null);
 }
