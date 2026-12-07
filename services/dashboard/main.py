@@ -33,6 +33,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from services.common.config import ROOT, settings
 from services.common.db import DB_PATH, connect
+from services.common.transport import describe
 from services.dashboard import actions, jobs, read, relay
 from services.dashboard.read import ApiError, Raw
 from services.operator import assistant, health
@@ -182,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             return self._json(exc.status, {"error": str(exc)})
         except Exception as exc:
-            log.warning("Dashboard request failed (%s %s, %s)", method, urlsplit(self.path).path, type(exc).__name__)
+            log.warning("Dashboard request failed (%s %s, %s)", method, urlsplit(self.path).path, describe(exc))
             return self._json(500, {"error": f"Request failed ({type(exc).__name__}). Check the dashboard log."})
         if isinstance(result, Raw):
             return self._send(200, result.body, result.ctype)
@@ -217,6 +218,7 @@ def make_server(port: int, token: str, cfg: dict, db_path: Path = DB_PATH) -> Th
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("pydoll").setLevel(logging.WARNING)  # per-call CDP chatter
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--open", action="store_true", help="open the dashboard in the default browser")

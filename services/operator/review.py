@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from math import ceil
 
 from services.common.db import connect
+from services.common.transport import describe
 from services.operator.executor import media_upload_ready
 from services.operator.media import post_paths
 from services.operator.queue_ops import APPROVABLE, HOLDABLE, OPEN, draft_revision, parse_queue_time
@@ -197,7 +198,7 @@ async def push_new_cards(app, cfg: dict, now: datetime | None = None) -> None:
                                    WHERE action_id=? AND chat_id=? AND message_id=?""",
                                 (text, int(row["status"] not in OPEN), row["id"], chat_id, row["message_id"]))
             except Exception as exc:
-                log.warning("Review delivery for #%s failed (%s)", row["id"], type(exc).__name__)
+                log.warning("Review delivery for #%s failed (%s)", row["id"], describe(exc))
         if digest:
             lines = [f"Morning digest · {len(digest)} drafts"]
             lines.extend(f"#{row['id']} {action_label(row)} · {(row['content'] or '')[:64]}" for row in digest[:15])

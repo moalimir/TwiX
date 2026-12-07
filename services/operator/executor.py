@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -42,6 +43,24 @@ def write_path(cfg: dict) -> str:
 
 def live_enabled(cfg: dict) -> bool:
     return cfg["execution"].get("dry_run") is False
+
+
+CLAIM_ENV = "TWIX_QUEUE_ID"  # set only by live_execute for the adapter it launches
+
+
+def claim_problem(con, cfg: dict, action: str, tweet_id: str | None, user_id: str | None,
+                  queue_id: str | None) -> str | None:
+    """Why a write adapter must not act, or None when the scheduler claimed exactly this action with
+    live writes on. Run by hand, an adapter would skip dry run, the caps and the ledger."""
+    if not live_enabled(cfg):
+        return "dry run is on: nothing is sent"
+    if not (queue_id or "").isdecimal():
+        return "no scheduler claim: writes go through the scheduler only"
+    row = con.execute("SELECT action_type, target_tweet_id, target_user_id FROM action_queue "
+                      "WHERE id=? AND status='EXECUTING'", (int(queue_id),)).fetchone()
+    if row is None or (row[0], row[1] or "", row[2] or "") != (action, tweet_id or "", user_id or ""):
+        return "the scheduler claim does not match this action"
+    return None
 
 
 def media_upload_ready(cfg: dict) -> bool:
@@ -107,7 +126,8 @@ def live_execute(row: dict, cfg: dict, con) -> dict:
                 return {"blocked": "paused"}
             if not audit_healthy(con, datetime.now(timezone.utc)):
                 return {"blocked": "audit_stale"}
-            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       env={**os.environ, CLAIM_ENV: str(row["id"])})
     except FileNotFoundError:
         return {"error": "adapter_not_installed"}
     with process:

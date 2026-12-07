@@ -60,6 +60,11 @@ class ReadError(RuntimeError):
         self.status_code = status_code
 
 
+class XUnreachable(ReadError):
+    """x.com did not load at all, e.g. Wi-Fi not up yet after sleep. Nothing reached X, so the
+    cycle is skipped without a breaker trip; Health shows discovery going stale if it persists."""
+
+
 class NoBurner(RuntimeError):
     """No usable burner profile (none signed in, possibly suspended, or holding the primary)."""
 
@@ -160,7 +165,7 @@ class BrowserReader:
         try:
             await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
         except Exception as exc:  # a stalled load is this burner's problem: record it, do not crash the check
-            raise ReadError(f"x.com did not load for burner profile {expected} ({type(exc).__name__})") from None
+            raise XUnreachable(f"x.com did not load for burner profile {expected} ({type(exc).__name__})") from None
         await self.check_page()
         handle = await signed_in_handle(self.page)
         await self.check_page()
@@ -375,7 +380,7 @@ async def open_reader(cfg: dict, *, profiles: Path = PROFILES, launch=_launch, b
         names = burners(profiles)
         if not names:
             raise NoBurner("no discovery burner: run python -m services.worker.reader login")
-        busy = 0
+        busy, unreachable = 0, True
         for name in names:
             profile = profiles / name
             attempt = AsyncExitStack()
@@ -392,7 +397,7 @@ async def open_reader(cfg: dict, *, profiles: Path = PROFILES, launch=_launch, b
                 if isinstance(exc, NoBurner) or "challenge" in str(exc):
                     raise
                 log.warning("Skipping burner %s: %s", name, exc)
-                last = exc
+                last, unreachable = exc, unreachable and isinstance(exc, XUnreachable)
                 continue
             except BaseException:
                 await attempt.aclose()
@@ -407,6 +412,8 @@ async def open_reader(cfg: dict, *, profiles: Path = PROFILES, launch=_launch, b
                     raise
             return
         if not busy:
+            if unreachable:  # only page loads failed: offline, not a burner problem
+                raise XUnreachable(f"x.com did not load for any discovery burner ({last})")
             raise NoBurner(f"no signed-in discovery burner ({last})")
         if time.monotonic() >= deadline:
             raise BurnersBusy("every discovery burner is busy")
@@ -427,6 +434,8 @@ async def login(cfg: dict, handle: str | None = None, *, profiles: Path = PROFIL
             raise SystemExit(f"burner profile {profile.name} is busy")
         page = await launch(stack, profile, show=True)
         await page.goto(SPEC["urls"]["home"], wait_until="domcontentloaded", timeout=PAGE_MS)  # see browser_adapter.url_for
+        print("Waiting for you to sign in by hand in the Chrome window that just opened "
+              "(up to 10 minutes). This ends by itself; pressing Stop loses the sign-in.", flush=True)
         got = await signed_in_handle(page, wait_ms=600_000)  # the operator signs in by hand
     if got is None:
         raise SystemExit(f"no sign-in within 10 minutes (profile kept at {profile})")

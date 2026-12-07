@@ -16,6 +16,7 @@ import random
 
 from services.common.config import settings
 from services.common.db import connect
+from services.common.transport import describe
 from services.operator import bot, scheduler
 from services.operator.executor import live_enabled, make_executor
 from services.operator.review import push_breaker_alerts
@@ -57,11 +58,11 @@ async def notify_loop(app, cfg: dict) -> None:
         try:
             await push_breaker_alerts(app)
         except Exception as exc:
-            log.warning("Breaker alert delivery failed (%s)", type(exc).__name__)
+            log.warning("Breaker alert delivery failed (%s)", describe(exc))
         try:
             await bot.push_new_cards(app, cfg)
         except Exception as exc:
-            log.warning("Telegram notification failed (%s)", type(exc).__name__)
+            log.warning("Telegram notification failed (%s)", describe(exc))
         await asyncio.sleep(20)
 
 

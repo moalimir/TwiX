@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from services.auditor import learn
 from services.common.db import audit_healthy
+from services.common.transport import describe
 from services.operator.executor import (
     WRITE_TYPES, claim_can_launch, confirmed_tweet_id, live_enabled, media_upload_ready,
 )
@@ -372,7 +373,7 @@ def dispatch_one(con: sqlite3.Connection, cfg: dict, executor, now: datetime | N
                 return {"status": "executed", "id": qid, "tweet_id": tid}
             reason = error or "execution_unconfirmed"
     except Exception as exc:
-        log.error("Dispatch outcome for queue item %s could not be saved (%s)", qid, type(exc).__name__)
+        log.error("Dispatch outcome for queue item %s could not be saved (%s)", qid, describe(exc))
         reason = "execution_interrupted"
 
     recover_execution(con, reason)

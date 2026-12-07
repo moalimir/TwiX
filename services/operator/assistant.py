@@ -18,6 +18,7 @@ from pathlib import Path
 
 from services.common.db import DB_PATH
 from services.common.locks import file_lock
+from services.common.transport import describe
 from services.intelligence import gate, llm, response
 from services.intelligence.drafter import load_prompt, fenced_data
 from services.operator import controls, queue_ops, scheduler, stats
@@ -366,7 +367,7 @@ def _run(con, cfg: dict, plan_id: int, steps: list[dict], now: datetime, request
         except Exception as exc:  # a failing handler must not leave the plan RUNNING
             if con.in_transaction:
                 con.rollback()
-            log.warning("assistant step %s failed (%s)", step["command"], type(exc).__name__)
+            log.warning("assistant step %s failed (%s)", step["command"], describe(exc))
             ok, message = False, f"Failed ({type(exc).__name__}). Nothing after this step ran."
         results.append({"command": step["command"], "ok": ok, "message": message})
         with con:
@@ -402,7 +403,7 @@ def propose(con, cfg: dict, request: str, source: str, now: datetime | None = No
         raw = (complete or llm.complete)(_prompt(cfg, request, now, state, queue, max_steps), model_cfg,
                        system=load_prompt("assistant.md"), task="assistant")
     except Exception as exc:  # complete() is fail-safe; this guards an injected or future client
-        log.warning("assistant model call failed (%s)", type(exc).__name__)
+        log.warning("assistant model call failed (%s)", describe(exc))
         raw = None
     data = _parse(raw)
     if data is None:

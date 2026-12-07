@@ -17,7 +17,7 @@ from services.auditor import audit, history, learn
 from services.common.config import settings
 from services.common.db import connect
 from services.common.locks import AUDIT_LOCK, file_lock
-from services.common.transport import failure_reason
+from services.common.transport import describe, failure_reason
 from services.operator import assistant, scheduler
 from services.worker import reader
 
@@ -65,6 +65,8 @@ async def run_once(cfg: dict) -> None:
                 await run_pass(api, con, cfg, now)
         except reader.BurnersBusy:
             log.info("Skipping audit reads: every discovery burner is busy")
+        except reader.XUnreachable:
+            log.warning("Skipping audit reads: x.com did not load (offline?)")
         except Exception as exc:
             if opened:
                 raise
@@ -75,7 +77,7 @@ async def run_once(cfg: dict) -> None:
         assistant.recover(con, datetime.now(timezone.utc))
         history.prune(con, cfg.get("audit", {}).get("history_days"), now)
     except Exception as exc:
-        log.error("Audit pass failed (%s)", type(exc).__name__)
+        log.error("Audit pass failed (%s)", describe(exc))
     finally:
         con.close()
 
@@ -97,6 +99,7 @@ async def run(loop: bool) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("pydoll").setLevel(logging.WARNING)  # per-call CDP chatter
     ap = argparse.ArgumentParser()
     ap.add_argument("--loop", action="store_true", help="run every 15 minutes instead of once")
     args = ap.parse_args()

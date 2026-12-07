@@ -19,7 +19,8 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from services.common.transport import failure_reason
+from services.common.transport import describe, failure_reason
+from services.auditor import main as auditor_main
 from services.operator import health
 from services.worker import main as worker_main, reader
 
@@ -481,10 +482,71 @@ def test_worker_cycle_opens_burner_only_when_running() -> None:
     assert cycle("PAUSED") == (False, [])  # no browser while paused
     assert cycle("RUNNING", reader.BurnersBusy("busy")) == (True, [])  # busy: skip, no breaker
     assert cycle("RUNNING", reader.NoBurner("none")) == (True, ["burner_unavailable"])
+    assert cycle("RUNNING", reader.XUnreachable("x.com did not load")) == (True, [])  # offline: skip
+
+    class Unreachable:
+        async def __aenter__(self):
+            raise reader.XUnreachable("x.com did not load")
+
+        async def __aexit__(self, *exc):
+            return False
+    tripped = MagicMock()
+    with (patch.object(auditor_main, "connect", return_value=MagicMock()), patch.object(auditor_main, "_maybe_trip", tripped),
+          patch.object(reader, "open_reader", lambda cfg: Unreachable())):
+        asyncio.run(auditor_main.run_once({}))
+    tripped.assert_not_called()  # the auditor skips an offline pass too
     assert cycle("RUNNING", reader.ReadError("challenge shown by X")) == (True, ["challenge"])
 
 
+def test_offline_skips_instead_of_pausing(tmp_path: Path) -> None:
+    """x.com failing to load on every burner (Wi-Fi down after sleep) skips the cycle; a signed-out
+    burner among them still fails closed."""
+    profiles = _profiles(tmp_path / "p", "alice", "bob")
+
+    def launcher(handles, stalled):
+        base = _launcher(handles, [])
+
+        async def launch(stack, profile, *, show):
+            page = await base(stack, profile, show=show)
+            if profile.name in stalled:
+                async def goto(url, **_):
+                    raise TimeoutError("net::ERR_INTERNET_DISCONNECTED")
+                page.goto = goto
+            return page
+        return launch
+
+    async def use(handles, stalled):
+        async with reader.open_reader({"discovery": {"primary_handle": "@me"}}, profiles=profiles,
+                                      launch=launcher(handles, stalled)):
+            pass
+
+    for stalled, signed_in, error in (({"alice", "bob"}, {"alice": "alice", "bob": "bob"}, reader.XUnreachable),
+                                      ({"alice"}, {"alice": "alice"}, reader.NoBurner)):  # bob signed out
+        try:
+            asyncio.run(use(signed_in, stalled))
+        except Exception as exc:
+            assert type(exc) is error, exc
+        else:
+            raise AssertionError("open_reader succeeded")
+    assert failure_reason(reader.XUnreachable("x.com did not load for any discovery burner (x)")) is None
+
+
+def test_describe_names_place_not_message() -> None:
+    """Error logs say where TwiX code failed but never the message, which can hold secrets."""
+    def inner():
+        raise TimeoutError("token=SECRET at https://x.com")
+    try:
+        inner()
+    except TimeoutError as exc:
+        text = describe(exc)
+    assert text.startswith("TimeoutError at test_reader.py:") and " < test_reader.py:" in text
+    assert "SECRET" not in text and describe(ValueError("x")) == "ValueError"
+
+
 if __name__ == "__main__":
+    test_describe_names_place_not_message()
+    with tempfile.TemporaryDirectory() as d:
+        test_offline_skips_instead_of_pausing(Path(d))
     test_reads_scroll_filter_and_resolve_handles()
     test_refusals_map_to_breakers()
     test_new_app_navigates_in_app()

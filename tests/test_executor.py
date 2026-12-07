@@ -8,12 +8,12 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.operator import media
-from services.operator.executor import dry_run_execute, make_executor, live_execute
+from services.operator.executor import CLAIM_ENV, claim_problem, dry_run_execute, make_executor, live_execute
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = [sys.executable, str(ROOT / "scripts/browser_adapter.py")]
@@ -51,8 +51,9 @@ def _execute(row, *, stdout="", stderr="", returncode=0, cfg=CFG, argv=None, exp
     popen.assert_called_once_with(
         argv or [*ADAPTER, row["action_type"], row.get("target_tweet_id") or "",
                  row.get("target_user_id") or "", row.get("content") or ""],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=ANY,
     )
+    assert popen.call_args.kwargs["env"][CLAIM_ENV] == "1"  # the adapter checks this claim
     return result
 
 
@@ -76,6 +77,9 @@ def test_failure_classification():
     assert _execute(REPLY, stderr="HTTP 429", returncode=1) == {
         "error": "http_429", "uncertain": True,
     }
+    # X answering the click with a 5xx may hide a created post: unknown outcome, never "not sent"
+    unknown = "browser_adapter: Unconfirmed: X answered the post with HTTP 503: check X, then reconcile"
+    assert _execute(REPLY, stderr=unknown, returncode=1) == {"error": "adapter_error", "uncertain": True}
     process = MagicMock()
     process.communicate.side_effect = subprocess.TimeoutExpired("adapter", 120)
     with closing(_connection()) as con:
@@ -163,7 +167,24 @@ def test_media_adapter(tmp_path):
             popen.assert_not_called()
 
 
+def test_write_needs_live_scheduler_claim():
+    """A write adapter run by hand (no claim) or in dry run does nothing."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""CREATE TABLE action_queue (id INTEGER, status TEXT, action_type TEXT,
+                         target_tweet_id TEXT, target_user_id TEXT);
+                         INSERT INTO action_queue VALUES (7, 'EXECUTING', 'reply', '123', NULL),
+                                                         (8, 'APPROVED', 'like', '5', NULL);""")
+    live, dry = {"execution": {"dry_run": False}}, {"execution": {"dry_run": True}}
+    assert claim_problem(con, live, "reply", "123", "", "7") is None
+    assert "dry run" in claim_problem(con, dry, "reply", "123", "", "7")
+    assert "dry run" in claim_problem(con, {"execution": {}}, "reply", "123", "", "7")
+    assert "no scheduler claim" in claim_problem(con, live, "reply", "123", "", None)
+    for args in (("reply", "999", "", "7"), ("post", "", "", "7"), ("like", "5", "", "8"), ("reply", "123", "", "9")):
+        assert "does not match" in claim_problem(con, live, *args), args
+
+
 if __name__ == "__main__":
+    test_write_needs_live_scheduler_claim()
     test_content_confirmation()
     test_non_content_confirmation()
     test_failure_classification()

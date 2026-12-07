@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from services.common.transport import describe
 from services.intelligence import llm
 
 log = logging.getLogger("twix.intelligence.drafter")
@@ -76,7 +77,7 @@ def build_prompt(row: dict) -> str | None:
         source = thread_data(row)
     except (OSError, ValueError) as exc:
         log.warning("draft skipped: could not read voice samples or conversation (%s)",
-                    type(exc).__name__)
+                    describe(exc))
         return None
     kind = row.get("source")
     task = ("Expand the operator seed into post or thread candidates." if kind == "ideation" else

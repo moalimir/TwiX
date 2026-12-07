@@ -13,6 +13,8 @@ import os
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
+from services.common.transport import describe
+
 log = logging.getLogger("twix.intelligence.llm")
 
 OLLAMA_DEFAULT = "http://localhost:11434"
@@ -128,5 +130,5 @@ def complete(prompt: str, cfg: dict, system: str | None = None, task: str | None
             content = r.json()["message"]["content"]
         return content if isinstance(content, str) else None
     except Exception as e:  # network, auth, parse — fail safe
-        log.warning("LLM call failed (%s, %s)", provider, type(e).__name__)
+        log.warning("LLM call failed (%s, %s)", provider, describe(e))
         return None

@@ -71,6 +71,17 @@ def test_browser_adapter_helpers() -> None:
     assert browser_adapter.created_id(payload) == "1900" and browser_adapter.created_id({"data": {}}) is None
     assert browser_adapter.status_id("/me/status/42/photo/1") == "42" and browser_adapter.status_id(None) is None
     assert browser_adapter.main(["like", "x"]) == 4  # bad input pauses, nothing launched
+    launched = AssertionError("launched")
+    for cfg in ({"execution": {"dry_run": True}}, {"execution": {"dry_run": False}}):  # dry run; live but by hand
+        with (patch.object(browser_adapter, "settings", return_value=("me", cfg)),
+              patch("services.common.db.connect", lambda: sqlite3.connect(":memory:")),
+              patch.object(browser_adapter, "browser_page", side_effect=launched)):
+            assert browser_adapter.main(["like", "123"]) == 3  # refused before any browser starts
+            assert browser_adapter.main(["check"]) == 1  # checks are not gated: it reached the browser
+        with (patch("services.common.config.settings", return_value=cfg),
+              patch("services.common.db.connect", lambda: sqlite3.connect(":memory:")),
+              patch.object(extension_adapter, "run", side_effect=launched)):
+            assert extension_adapter.main(["post", "", "", "hi"]) == 3
 
 
 def test_browser_engine_settings(tmp_path: Path) -> None:
@@ -286,6 +297,19 @@ def test_writes_confirmed_by_x_response() -> None:
             raise AssertionError("refusal passed")
         except browser_adapter.Stop as exc:
             assert exc.code == browser_adapter.PAUSE and "refused the like" in str(exc)
+        for status in (503, 502):  # a 5xx after the click: X may have taken it, so never "not sent"
+            try:
+                browser_adapter.toggle(page(Response("https://api.x.com/graphql/e5/FavoriteTweet", status=status)),
+                                       "like", "button", "done")
+                raise AssertionError("5xx passed")
+            except browser_adapter.Unconfirmed as exc:
+                assert f"HTTP {status}" in str(exc)
+        try:
+            browser_adapter.toggle(page(Response("https://api.x.com/graphql/e5/FavoriteTweet", status=429)),
+                                   "like", "button", "done")
+            raise AssertionError("429 passed")
+        except browser_adapter.Stop as exc:
+            assert exc.code == browser_adapter.PAUSE  # a 4xx is X refusing: nothing was made
         assert browser_adapter.toggle(page(None), "like", "button", "done") == {"ok": True}
         assert browser_adapter.toggle(page(None), "like", "button", "not-yet") == {"error": "like not confirmed"}
     moved = browser_adapter.Stop(browser_adapter.NOT_SENT, "moved")

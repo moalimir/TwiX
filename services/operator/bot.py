@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from services.common.db import audit_healthy, connect
+from services.common.transport import describe
 from services.intelligence import gate, grounding
 from services.operator import assistant, controls, health, media, queue_ops, review, scheduler, stats
 from services.operator.executor import live_enabled
@@ -202,7 +203,7 @@ async def ingest_media(update, context):
                     if not media.file_ready(path):
                         raise
     except (OSError, RuntimeError, TelegramError) as exc:
-        log.warning("Telegram media download failed (%s)", type(exc).__name__)
+        log.warning("Telegram media download failed (%s)", describe(exc))
         return await _reply(update, "Image download failed. Send the image again to retry.")
 
     try:
@@ -524,11 +525,11 @@ async def on_button(update, context):
 
 
 def log_polling_error(exc: Exception) -> None:
-    log.warning("Telegram polling failed (%s)", type(exc).__name__)
+    log.warning("Telegram polling failed (%s)", describe(exc))
 
 
 async def _log_handler_error(_update, context) -> None:
-    log.warning("Telegram update handler failed (%s)", type(context.error).__name__)
+    log.warning("Telegram update handler failed (%s)", describe(context.error))
 
 
 def build_app(cfg: dict):

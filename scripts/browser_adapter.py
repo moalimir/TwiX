@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import random
 import re
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -115,6 +116,20 @@ def write_response(kind: str):
     """Matches X's response to a write; the new app's cross-origin preflight (OPTIONS) is skipped."""
     pattern = re.compile(SPEC["writes"][kind])
     return lambda response: response.request.method == "POST" and bool(pattern.search(response.url))
+
+
+class Unconfirmed(Exception):
+    """X answered the click without a clear yes or no; the scheduler marks the send for reconcile."""
+
+
+def require_accepted(response, kind: str) -> None:
+    """After the click, a 4xx or an error body is X refusing: nothing was made. A 5xx can come after X
+    already took the write, so it is an unknown outcome, never "not sent" (that would retry it)."""
+    if accepted(response):
+        return
+    if response.status < 500:
+        raise Stop(PAUSE, f"X refused the {kind} (HTTP {response.status})")
+    raise Unconfirmed(f"X answered the {kind} with HTTP {response.status}: check X, then reconcile")
 
 
 def accepted(response) -> bool:
@@ -240,8 +255,7 @@ def toggle(page, kind: str, button, done) -> dict:
         raise
     except Exception:  # no response seen: fall back to the page state
         return {"ok": True} if visible(done, 5_000) else {"error": f"{kind} not confirmed"}
-    if not accepted(response.value):
-        raise Stop(PAUSE, f"X refused the {kind} (HTTP {response.value.status})")
+    require_accepted(response.value, kind)
     return {"ok": True}
 
 
@@ -255,8 +269,7 @@ def send(page, job: dict) -> str | None:
     pause()
     with page.expect_response(write_response("post"), timeout=30_000) as response:
         click(page, button)
-    if not accepted(response.value):
-        raise Stop(PAUSE, f"X refused the post (HTTP {response.value.status})")
+    require_accepted(response.value, "post")
     try:
         tweet_id = created_id(response.value.json())
     except Exception:
@@ -455,6 +468,15 @@ def run(job: dict) -> dict:
     expected, cfg = settings()
     if job["action"] != "login" and expected is None:
         raise Stop(PAUSE, "set discovery.primary_handle before using the browser write path")
+    if job["action"] not in ("login", "check"):
+        from services.common.db import connect
+        from services.operator.executor import CLAIM_ENV, claim_problem
+
+        with closing(connect()) as con:
+            problem = claim_problem(con, cfg, job["action"], job.get("tweet_id"), job.get("user_id"),
+                                    os.environ.get(CLAIM_ENV))
+        if problem:
+            raise Stop(NOT_SENT, problem)
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with LOCK.open("a") as lock:
         try:
@@ -464,6 +486,8 @@ def run(job: dict) -> dict:
         with browser_page(cfg, show=job["action"] == "login") as page:
             if job["action"] == "login":
                 open_page(page, job)
+                print("Waiting for you to sign in by hand in the Chrome window that just opened "  # stderr: stdout is JSON
+                      "(up to 10 minutes). This ends by itself; pressing Stop loses the sign-in.", file=sys.stderr, flush=True)
                 handle = signed_in_handle(page, wait_ms=600_000)  # the operator signs in by hand
                 if handle is None:
                     raise Stop(PAUSE, "login required: no sign-in within 10 minutes")

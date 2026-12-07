@@ -14,7 +14,7 @@ from services.auditor import learn
 from services.common.config import settings
 from services.common.db import connect, mode
 from services.common.locks import DISCOVERY_LOCK, file_lock
-from services.common.transport import failure_reason
+from services.common.transport import describe, failure_reason
 from services.intelligence import gate
 from services.operator.scheduler import trip
 from services.worker import ingest, reader
@@ -56,7 +56,7 @@ async def _cycle(cfg, discovery_only):
         if reason:
             with con:
                 trip(con, reason, only_if_running=True)
-        log.warning("Ingestion cycle failed (%s)", reason or type(e).__name__)
+        log.warning("Ingestion cycle failed (%s)", f"{reason}, {describe(e)}" if reason else describe(e))
     finally:
         con.close()
 
@@ -84,6 +84,7 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    logging.getLogger("pydoll").setLevel(logging.WARNING)  # per-call CDP chatter
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="run a single cycle and exit")
     ap.add_argument("--discovery-only", action="store_true", help="skip drafting and queue creation")

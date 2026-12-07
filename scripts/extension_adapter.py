@@ -15,6 +15,7 @@ Media is not supported on this path.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -84,11 +85,15 @@ def main(argv: list[str]) -> int:
     except ValueError as exc:
         print(f"extension_adapter: bad input: {exc}", file=sys.stderr)
         return PAUSE
+    from services.common.config import settings
     from services.common.db import connect
+    from services.operator.executor import CLAIM_ENV, claim_problem
 
     con = connect()
     try:
-        code, text = run(con, job)
+        problem = claim_problem(con, settings(), job["action"], job["target_tweet_id"], job["target_user_id"],
+                                os.environ.get(CLAIM_ENV))
+        code, text = (NOT_SENT, f"extension_adapter: {problem}") if problem else run(con, job)
     finally:
         con.close()
     print(text, file=sys.stdout if code == 0 else sys.stderr)

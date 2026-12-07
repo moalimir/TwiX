@@ -15,6 +15,7 @@ from pathlib import Path
 
 from services.auditor.audit import audit_due, record_audit
 from services.common.db import target_tracked
+from services.common.transport import describe
 from services.operator.queue_ops import enqueue_reaction, enqueue_relationship
 
 log = logging.getLogger("twix.worker.ingest")
@@ -238,7 +239,7 @@ async def _refresh_primary_sample(api, con, handle, clock) -> int | None:
     try:
         primary = await api.user_by_login(handle.lstrip("@"))
     except (ConnectionError, TimeoutError, AsyncTimeoutError) as exc:
-        log.warning("Primary profile lookup failed (%s). Collecting posts without targeting.", type(exc).__name__)
+        log.warning("Primary profile lookup failed (%s). Collecting posts without targeting.", describe(exc))
         return None
     count = primary.followersCount if primary is not None else None
     if type(count) is not int or count < 0:

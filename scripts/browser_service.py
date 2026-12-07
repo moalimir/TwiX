@@ -155,6 +155,7 @@ def serve(cfg: dict) -> int:
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("pydoll").setLevel(logging.WARNING)  # per-call CDP chatter
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run cleanup so Chrome is not orphaned
     _, cfg = browser_adapter.settings()
     try:

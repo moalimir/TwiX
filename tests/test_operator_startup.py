@@ -262,8 +262,8 @@ def test_operator_logs_hide_transport_urls_and_exception_tokens():
     text = output.getvalue()
     assert TOKEN not in text and "HTTP request" not in text and "HTTP connection" not in text
     assert "Telegram library failure" in text and "bot[redacted]/getUpdates" in text
-    assert "Telegram polling failed (OSError)" in text
-    assert "Telegram update handler failed (OSError)" in text
+    assert "Telegram polling failed (OSError at test_operator_startup.py:" in text
+    assert "Telegram update handler failed (OSError at test_operator_startup.py:" in text
     assert "scheduler running" in text
 
 
