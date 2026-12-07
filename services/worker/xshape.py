@@ -20,6 +20,8 @@ def classic(doc):
         for item in doc:
             classic(item)
     elif isinstance(doc, dict):
+        if isinstance(doc.get("binding_values"), list):  # a link card
+            doc["binding_values"] = [b for b in doc["binding_values"] if _typed(b)]
         if doc.get("__typename") == "Tweet":
             author = _author(doc)
             if author and isinstance(doc.get("details"), dict):
@@ -32,6 +34,20 @@ def classic(doc):
         for value in doc.values():
             classic(value)
     return doc
+
+
+def _typed(binding) -> bool:
+    """New-app card values drop their `type` (`{"string_value": ...}`); twscrape needs it. Empty
+    values (images X withheld) are dropped."""
+    value = binding.get("value") if isinstance(binding, dict) else None
+    if not isinstance(value, dict):
+        return False
+    if "type" not in value:
+        kind = next((key[:-len("_value")] for key in value if key.endswith("_value")), None)
+        if kind is None:
+            return False
+        value["type"] = kind.upper()  # string_value -> STRING, image_value -> IMAGE, user_value -> USER
+    return True
 
 
 def _author(doc: dict) -> dict | None:

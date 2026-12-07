@@ -98,6 +98,20 @@ def test_classic_shaped_post_with_partial_author() -> None:
     assert got.id == 80 and got.rawContent == "classic shape" and got.user.id == 400
 
 
+def test_new_app_link_card() -> None:
+    """New-app card values carry no `type` and withheld images arrive empty."""
+    post = _post("90", "read this https://t.co/x")
+    post["card"] = {"rest_id": "https://t.co/x", "legacy": {"name": "summary_large_image", "url": "https://t.co/x",
+        "binding_values": [{"key": "title", "value": {"string_value": "Cheap inference"}},
+                           {"key": "description", "value": {"string_value": "How and why"}},
+                           {"key": "thumbnail_image", "value": {}},
+                           {"key": "site", "value": {"user_value": {"id_str": "7"}}}]}}
+    (got,) = models.parse_tweets(classic(_response(post)))
+    assert got.card is not None and got.card.title == "Cheap inference" and got.card.description == "How and why"
+    classic_card = {"binding_values": [{"key": "title", "value": {"type": "STRING", "string_value": "t"}}]}
+    assert classic(copy.deepcopy(classic_card)) == classic_card
+
+
 def test_classic_posts_unchanged() -> None:
     classic_post = {"__typename": "Tweet", "rest_id": "1", "legacy": {"full_text": "hi", "created_at": "x"}}
     doc = {"data": {"tweet": classic_post}}
@@ -107,5 +121,6 @@ def test_classic_posts_unchanged() -> None:
 if __name__ == "__main__":
     test_new_app_posts_parse()
     test_classic_shaped_post_with_partial_author()
+    test_new_app_link_card()
     test_classic_posts_unchanged()
     print("xshape tests passed")
