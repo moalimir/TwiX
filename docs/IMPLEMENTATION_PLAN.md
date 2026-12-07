@@ -122,11 +122,13 @@ phone-verified burner, run the read-only discovery soak, and confirm a
 signed-out burner is reported and the breaker holds. **Exit:** routine discovery
 and review run cleanly without any new code, and X's live page data parses.
 
-Status (December 6, 2026): a burner is signed in and gets X's new web app; all
-seven read types parse live on it (search, user, user posts, post, replies,
-followers, following). Lists are not yet checked on the new app. The primary
-still gets the classic layout; one live like on it was confirmed by X's response.
-The read-only soak is still to run.
+Status (December 7, 2026): a burner is signed in and gets X's new web app; all
+eight read types parse live on it (search, list, user, user posts, post,
+replies, followers, following). The primary still gets the classic layout; one
+live like on it was confirmed by X's response. A dry-run discovery from Setup
+stored 115 posts but enriched none: the test primary has 1 follower, so the
+relative target band (2-20x its followers) falls outside the configured limits.
+The soak has started; drafting needs a primary with followers or a wider band.
 
 ### 1. 9Router gateway provider (the spine)
 

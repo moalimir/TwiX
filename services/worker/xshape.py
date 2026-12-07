@@ -21,10 +21,14 @@ def classic(doc):
             classic(item)
     elif isinstance(doc, dict):
         if doc.get("__typename") == "Tweet":
-            if _author(doc) and isinstance(doc.get("details"), dict):
+            author = _author(doc)
+            if author and isinstance(doc.get("details"), dict):
                 _post(doc)
-            if "legacy" in doc and "full_text" not in doc["legacy"]:  # a stub, often a quote in a quote:
+            legacy = doc.get("legacy")
+            if "legacy" in doc and "full_text" not in (legacy or {}):  # a stub, often a quote in a quote:
                 doc["__typename"] = "TweetStub"  # hide it from twscrape, which would fail and dump to /tmp
+            elif author and isinstance(legacy, dict):  # authors often arrive with a partial profile:
+                legacy.setdefault("user_id_str", author["rest_id"])  # twscrape then stands in a placeholder
         for value in doc.values():
             classic(value)
     return doc
@@ -45,7 +49,6 @@ def _full(doc: dict) -> bool:
 def _post(doc: dict) -> None:
     details, counts = doc["details"], doc.get("counts") or {}
     legacy = doc["legacy"] = dict(doc.get("legacy") or {})
-    legacy.setdefault("user_id_str", _author(doc)["rest_id"])  # quotes often carry a partial author
     legacy.setdefault("full_text", details.get("full_text", ""))
     if details.get("display_text_range"):
         legacy.setdefault("display_text_range", details["display_text_range"])

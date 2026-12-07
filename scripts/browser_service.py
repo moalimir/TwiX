@@ -4,8 +4,9 @@
 Keeps one browser running on the primary profile with remote debugging on 127.0.0.1, so the
 adapter attaches per action (execution.browser.cdp_url) instead of starting a browser each time.
 About every execution.browser.keepalive_minutes (jittered) it runs the adapter's read-only
-`check`, which loads x.com/home and verifies the signed-in handle. That refresh keeps the session
-cookies current. The service never sends anything. It exits non-zero when the browser goes away,
+`check`, which loads x.com/home, verifies the signed-in handle, and runs the write-hook canary. That
+refresh keeps the session cookies current; a check that says pause (exit 4) trips the breaker, as a
+refused write would. The service never sends anything. It exits non-zero when the browser goes away,
 so launchd or systemd restarts it.
 
 The pydoll engine starts the installed Google Chrome directly, with no
@@ -23,7 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -73,6 +74,16 @@ def check() -> tuple[int, str]:
     except subprocess.TimeoutExpired:
         return 1, "check timed out"
     return result.returncode, (result.stdout or result.stderr).strip()[-300:]
+
+
+def pause_twix(detail: str, db_path: Path | None = None) -> None:
+    """Fail closed on what the check saw (signed out, challenge, wrong account, missing hooks)."""
+    from services.common.db import DB_PATH, connect
+    from services.common.transport import failure_reason
+    from services.operator.scheduler import trip
+
+    with closing(connect(db_path or DB_PATH)) as con, con:
+        trip(con, failure_reason(detail) or "write_refused")
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -136,8 +147,10 @@ def serve(cfg: dict) -> int:
             code, detail = check()
             if code == 0:
                 log.info("session refreshed: %s", detail)
-            else:  # the write guard pauses TwiX on its next action; this only reports
+            else:
                 log.warning("session check failed (exit %s): %s", code, detail)
+                if code == browser_adapter.PAUSE:
+                    pause_twix(detail)
 
 
 def main() -> int:

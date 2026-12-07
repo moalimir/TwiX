@@ -475,7 +475,7 @@ ledger evidence, active plans and the highest plan ID are retained. Run
     `python scripts/browser_service.py` as a service (`twix-browser` in
     `deploy/`), then set `execution.browser.cdp_url: http://127.0.0.1:9222`.
     The service refreshes `x.com/home` every `keepalive_minutes` through the
-    read-only identity check. To sign in on the always-on browser, set
+    read-only identity check, and trips the breaker when that check says pause. To sign in on the always-on browser, set
     `execution.browser.offscreen: false` so its window is visible. On a Linux
     server it needs a display: the systemd unit runs it under `xvfb-run`.
     The debugging port controls the signed-in account. It binds to `127.0.0.1`

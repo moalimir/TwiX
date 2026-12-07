@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
 
 import browser_adapter
+import init_db
 import browser_service
 import extension_adapter
 from test_executor import REPLY, _execute
@@ -343,6 +344,11 @@ def test_browser_service_helpers(tmp_path: Path) -> None:
     assert not any("automation" in a for a in args)
     assert browser_service.next_wait(20, lambda lo, hi: lo) == 960 and browser_service.next_wait(1, lambda lo, hi: hi) == 360
     assert browser_service.serve({"execution": {"browser": {}}}) == 2  # no cdp_url: refuses, starts nothing
+    db = tmp_path / "state.db"
+    init_db.init(db)
+    browser_service.pause_twix("browser_adapter: write hooks not found on X's classic layout (like)", db)
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT mode, breaker_reason FROM system_state").fetchone() == ("PAUSED", "write_refused")
 
 
 class Clock:

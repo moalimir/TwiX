@@ -87,6 +87,17 @@ def test_new_app_posts_parse() -> None:
         assert outer.quotedTweet.quotedTweet.user.id == 300
 
 
+def test_classic_shaped_post_with_partial_author() -> None:
+    """The new app also sends classic-shaped posts (text in legacy) whose author has only a handle."""
+    post = {"__typename": "Tweet", "rest_id": "80", "core": {"user_results": {"result": {
+        "__typename": "User", "id": "y", "rest_id": "400", "core": {"screen_name": "cy"}}}},
+        "legacy": {"full_text": "classic shape", "created_at": "Sun Dec 06 14:09:38 +0000 2026",
+                   "conversation_id_str": "80", "entities": {}, "lang": "en"}}
+    nulled = {"__typename": "Tweet", "rest_id": "81", "legacy": None}  # X sends legacy: null too
+    (got,) = [t for t in models.parse_tweets(classic(_response(post, nulled)))]
+    assert got.id == 80 and got.rawContent == "classic shape" and got.user.id == 400
+
+
 def test_classic_posts_unchanged() -> None:
     classic_post = {"__typename": "Tweet", "rest_id": "1", "legacy": {"full_text": "hi", "created_at": "x"}}
     doc = {"data": {"tweet": classic_post}}
@@ -95,5 +106,6 @@ def test_classic_posts_unchanged() -> None:
 
 if __name__ == "__main__":
     test_new_app_posts_parse()
+    test_classic_shaped_post_with_partial_author()
     test_classic_posts_unchanged()
     print("xshape tests passed")

@@ -113,7 +113,7 @@ class BrowserReader:
     # ---- the twscrape-shaped API ----
 
     async def list_timeline(self, list_id: int, limit: int = -1):
-        for tweet in await self._collect(f"{X}/i/lists/{int(list_id)}", ("ListLatestTweetsTimeline",),
+        for tweet in await self._collect(f"{X}/i/lists/{int(list_id)}", ("ListLatestTweetsTimeline", "ListTimeline"),
                                          lambda doc: _models().parse_tweets(doc), limit):
             yield tweet
 
@@ -157,7 +157,10 @@ class BrowserReader:
 
     async def verify(self, expected: str, primary: str) -> str:
         """The signed-in handle, refused unless it is this burner and never the primary."""
-        await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
+        try:
+            await self.page.goto(f"{X}/home", wait_until="domcontentloaded", timeout=PAGE_MS)
+        except Exception as exc:  # a stalled load is this burner's problem: record it, do not crash the check
+            raise ReadError(f"x.com did not load for burner profile {expected} ({type(exc).__name__})") from None
         await self.check_page()
         handle = await signed_in_handle(self.page)
         await self.check_page()

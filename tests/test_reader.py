@@ -136,7 +136,7 @@ async def _all(gen):
 def test_reads_scroll_filter_and_resolve_handles() -> None:
     page = Page({
         "/i/lists/7": [[Response("ListLatestTweetsTimeline", [_item(1), _item(2)]), Response("Other", [_item(99)])],
-                       [Response("ListLatestTweetsTimeline", [_item(2), _item(3)])],
+                       [Response("ListTimeline", [_item(2), _item(3)])],  # the new web app's name
                        [Response("ListLatestTweetsTimeline", [_item(4)])]],
         "/i/status/5": [[Response("TweetDetail", [_item(5), _item(6, reply_to=5), _item(7, reply_to=6)])]],
         "/alice/followers": [[Response("Followers", [_item(11), _item(12)])]],
@@ -324,6 +324,18 @@ def test_login_check_and_health(tmp_path: Path) -> None:
     # the failed `login other` kept its profile folder, so it shows up as a signed-out burner
     assert dict(results) == {"burner_1": "ok", "burner_2": "login required: burner profile burner_2 is signed out",
                              "other": "login required: burner profile other is signed out"}
+    stalled = _launcher({"burner_1": "burner_1"}, [])
+
+    async def stalled_launch(stack, profile, *, show):
+        page = await stalled(stack, profile, show=show)
+
+        async def goto(url, **_):
+            raise TimeoutError("The command execution timed out")
+        page.goto = goto
+        return page
+    assert asyncio.run(reader.check(cfg, profiles=profiles, launch=stalled_launch))[0] == (
+        "burner_1", "x.com did not load for burner profile burner_1 (TimeoutError)")
+    asyncio.run(reader.check(cfg, profiles=profiles, launch=_launcher({"burner_1": "burner_1"}, [])))
     seen = reader.read_status(profiles / "burner_1")
     assert (seen["app"], seen["write_hooks"]) == ("classic layout", "ok") and "app" not in reader.read_status(profiles / "burner_2")
     assert health.burner_handles(profiles) == {"burner_1", "burner_2", "other"}
