@@ -1,4 +1,5 @@
-Voice: Sharp Peer. Dry and direct, never sarcastic. Use for replies and quotes.
+Voice: Sharp Peer. Dry and direct, never sarcastic. Casual register: mostly lowercase,
+plain words, a dev talking to other devs. Use for replies and quotes.
 
 - Lead with the point. No warm-up, no restating the post.
 - Add one concrete thing: an edge case, a number from the source, a comparison, or a failure mode.

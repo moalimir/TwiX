@@ -112,7 +112,7 @@ lint by `action_type`, so no gate change is needed to support both.
 Ordered by readiness. Each phase is independently landable and keeps dry-run on
 and auto-release off.
 
-### 0. Stabilize the baseline (live soak pending)
+### 0. Stabilize the baseline (done; soak running)
 
 Baseline hardening has landed, including the Telegram `allowed_updates` polling
 fix, dispatch status, draft warnings, and search terms. Discovery now reads
@@ -128,7 +128,20 @@ replies, followers, following). The primary still gets the classic layout; one
 live like on it was confirmed by X's response. A dry-run discovery from Setup
 stored 115 posts but enriched none: the test primary has 1 follower, so the
 relative target band (2-20x its followers) falls outside the configured limits.
-The soak has started; drafting needs a primary with followers or a wider band.
+For the soak, `target_follower_multiplier` is [1, 1000] in the local settings,
+which targets authors with 100-1000 followers: the band [2, 20] gives once the
+primary has 50 followers. Review it before the live check.
+
+Drills (December 7, 2026), on a throwaway database and an empty profile: the
+burner check and Health report the signed-out burner as "login required", the
+discovery cycle trips the breaker (`burner_unavailable`), and the next cycle
+stays paused. Chrome with a signed-in burner open on the home timeline and a
+search used about 1.2 GB resident memory at peak, across 9 processes.
+Since the same day, x.com failing to load on every burner (Wi-Fi down after
+sleep or boot) skips the pass instead of pausing, so the soak survives the Mac
+sleeping or shutting down at night.
+Pre-flight passed the same day: `init_db`, all test suites, `pip check`, Health
+green, no identity overlap. Phase 0 is done; the 3-day soak remains.
 
 ### 1. 9Router gateway provider (the spine)
 
@@ -137,12 +150,14 @@ Add the `gateway` provider to `llm.py` (`resolve_provider`, `local_seed_config`,
 keys (gateway URL, optional auth env var) and `.env.example` entries. Enforce
 strict raw-JSON output; `complete()` returns `None` on timeout/auth/rate-limit so
 the gate defers cleanly. The `gateway` provider, the settings/env keys, and the
-two voice-profile prompts (Sharp Peer for replies/quotes, formal for originals)
-are landed on `feat/content-engine`. The voice file includes an original
-default and three temporary samples. Operator review and calibration are pending.
+two voice-profile prompts (Sharp Peer for replies/quotes, a casual one for originals)
+are landed on `feat/content-engine`. On December 7, 2026 the voice file got five
+original samples in the operator's chosen casual style, replacing the default and
+the three temporary ones. The operator reviewed and kept them the same day;
+calibration from real edits is pending.
 **Status:** offline provider tests pass. A real 9Router session (Codex
 subscription, `cx/gpt-5.6-luna`) was verified end to end on 2026-12-05.
-Reviewed persona samples are pending.
+The operator reviewed the persona samples on 2026-12-07.
 
 ### 2. Original text posts (lane D, offline verified)
 

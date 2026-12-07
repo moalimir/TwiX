@@ -429,6 +429,8 @@ Use `twix-auditor.timer` for periodic audits. On macOS, generate launch agents
 with `python deploy/launchd/render.py ~/Library/LaunchAgents`. Load each desired
 agent with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.twix.dashboard.plist`,
 substituting the service name. Regenerate the plists if the checkout moves.
+If `9router` is on your PATH, the generator also writes `local.twix.gateway.plist`,
+which keeps the local LLM gateway on 127.0.0.1:20128 running.
 
 The always-on browser (`twix-browser.service`, `local.twix.browser.plist`) is
 optional. Load it only after setting `execution.browser.cdp_url`. On Linux it

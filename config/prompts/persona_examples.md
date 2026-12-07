@@ -5,16 +5,17 @@ blockquote per sample, with a blank line between samples. Prefix every line of a
 multiline sample with `>`. The drafter uses the first five examples. When there
 are three or four, it can fill the remaining slots from published top performers.
 
-<!-- Original default example for a discussion of inference benchmarks. -->
+<!-- Operator voice (December 7, 2026): casual, mostly lowercase, short, relatable
+     engineering observations, direct "you", the odd "ngl" or "okay but". Styled after
+     the operator's chosen reference account; original text, not copied from its posts.
+     The gate still drops emoji, exclamation marks, hashtags and links. -->
 
-> I'd run the same prompts twice, once with an empty cache and once with a shared prefix. How much of the speedup survives the cold run?
+> half of engineering is just adding a retry, watching it pass, and never finding out why it failed the first time
 
-<!-- TEMPORARY stand-ins, written to unblock drafting. Dry/technical Sharp Peer
-     style, modeled loosely on @giffmana / @karpathy. Not copied from anyone's
-     posts. Replace with the operator's chosen reference account or own writing. -->
+> ngl a bigger context window is just a slower way to forget things. compact the tool outputs, keep a short state file, and the agent stays sane way longer
 
-> 4-bit quant looks free until long-context retrieval. The accuracy cliff shows up past ~32k, not on the short-prompt benchmarks everyone screenshots.
+> everyone benchmarks the happy path. run it with a cold cache and 50 users at once, that's the number your users actually feel
 
-> Long context doesn't kill RAG, it moves the cost. Re-reading 1M tokens per query is a pricing decision dressed up as an architecture change.
+> okay but what happens when two agents edit the same file at once. does one win, or does the last write quietly eat the first
 
-> The bottleneck is almost never the model. It's tail latency when one shared executor saturates under load.
+> most agent demos are the one good run out of twenty. ask to see the other nineteen

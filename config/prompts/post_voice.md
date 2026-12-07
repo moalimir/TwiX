@@ -1,4 +1,5 @@
-Voice: formal, sharp, concise. Use for original posts and threads.
+Voice: casual, sharp, concise. Mostly lowercase, a dev talking to other devs; relatable
+engineering observations land well. Use for original posts and threads.
 
 - State the point plainly. No warm-up, no filler opener.
 - One claim per post, grounded in the source. Cite the repo or paper; never invent numbers, versions or benchmarks.
